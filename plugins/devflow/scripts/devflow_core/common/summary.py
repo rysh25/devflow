@@ -29,7 +29,7 @@ about what the provider ran.
                               "review_limit_before", "review_limit_after", "recommendation", "record",
                               ["recommended", "extra_reviews"]}],
      "chained_from": {"plan_run_id", "plan_path", "plan_hash"} | None,
-     "existing_changes": [entry] | None,
+     "existing_changes": [entry] | None, "uninspected_binary_changes": [entry] | None,
      "auto_acceptance": {"record", "source", "version", "accepted_at", "version_reviewed",
                          "recommendation", ["recommended", "extra_reviews"]} | None}
 
@@ -49,7 +49,9 @@ pass review_limit_auto_extra_reviews) also holds ``recommended`` (the host's
 recommendation, continue or accept) and ``extra_reviews``; the others never do.
 ``chained_from`` names the flow Plan run an Implement run was chained from, and
 ``existing_changes`` lists, as code spans, the uncommitted changes in the snapshot scope
-when an Implement run started (both are absent from a Plan source).
+when an Implement run started, and ``uninspected_binary_changes`` the paths, as code spans,
+of the current checkpoint's binary changes with no recorded human inspection (all three
+are absent from a Plan source).
 """
 from __future__ import annotations
 
@@ -148,6 +150,7 @@ def build(source: dict, now: str) -> dict:
         "schema_version": SCHEMA_VERSION, "flow": source["flow"], "run_id": source["run_id"],
         "status": source["status"], "pending_question": source["pending_question"],
         "chained_from": source.get("chained_from"), "existing_changes": source.get("existing_changes"),
+        "uninspected_binary_changes": source.get("uninspected_binary_changes"),
         "review_count": source["review_count"], "review_limit": source["review_limit"],
         "reviews": reviews,
         "finding_trend": [{"number": entry["number"], "reviewer_id": entry["reviewer_id"], "status": entry["status"],
@@ -226,6 +229,10 @@ def render(summary: dict) -> str:
     if changes:
         lines.append(f"- Existing changes at start: {len(changes)} touching the snapshot scope (part of the "
                      f"baseline, not reviewed): {', '.join(changes)}")
+    binary = summary.get("uninspected_binary_changes")
+    if binary:
+        lines.append(f"- Binary changes not inspected: {len(binary)} at the current checkpoint (contents not in the "
+                     f"review packet or diff; no human inspection recorded): {', '.join(binary)}")
     missing = time["reviews_without_time"]
     lines.append(f"- Reviews: {summary['review_count']} of limit {summary['review_limit']}; "
                  f"time: run {_duration(time['run_elapsed_seconds'])}, reviews {_duration(time['review_seconds_total'])}"

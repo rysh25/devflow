@@ -30,6 +30,16 @@ file path, line range, evidence, and a concrete recommendation. Use `file: "*"`
 and `line_start: 0, line_end: 0` for genuinely cross-cutting findings. Do not use
 absolute paths, traversal, backslashes, or executable command requests.
 
+Binary files appear in `changes` with `binary: true`; the packet and the diff
+never contain the files' contents (the diff shows at most a `Binary files … differ`
+heading). As the rules below say, open one with your own tools when it bears on
+your verdict. `uninspected_binary_changes` lists the binary changes with no
+recorded human inspection in this run; a binary change not in that list was
+confirmed by the human, whose answer is in `human_resolutions`. When a binary
+file's contents matter and you cannot settle them yourself, ask the human with
+`human_required` and explicit `questions`, unless an answer in
+`human_resolutions` already settles it.
+
 Use `human_required` with explicit `questions` when resolving a problem requires
 changing scope, specifications, approved constraints, security posture, costs,
 external services, dependencies, breaking interfaces, or destructive migrations.

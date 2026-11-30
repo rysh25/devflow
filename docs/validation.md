@@ -1,4 +1,4 @@
-# DevFlow 0.14.0 の検証範囲
+# DevFlow 0.15.0 の検証範囲
 
 ## 再実行方法
 
@@ -2458,3 +2458,119 @@ Linux / WSL2 で、devflow の外の `/tmp/devflow-verify-flow-0.14.0`（所有�
   v0.13.0 と devin-playbooks）と `trusted_workspaces.json` は変わっていません。
 - Claude Code のセッションの記録（`~/.claude/projects/-tmp-devflow-verify-flow-0-14-0-*` の
   9 個）と、`~/.claude.json` にある 9 個の検証用フォルダーの信頼の記録は残しています。
+
+## 0.15.0 の検証（2026-11-30）
+
+0.15.0 は、Implement の checkpoint でのバイナリの変更の確認を、設定 `implement.binary_changes`
+（`"warn"`・`"ask"`。既定は `"warn"`）で選べるようにしました。`"warn"` は聞かずに、checkpoint の結果の
+警告（`uninspected_binary_changes`）と要約の行 `- Binary changes not inspected: …` で示します。
+`"ask"` は、確かめた記録をバイナリの変更（パスと前後の sha256）に結びつけ、まだ確かめていない変更
+だけを聞きます。固定設定にキーのない run（0.14.0 で始めた run）は `"ask"` として読みます。
+
+自動テスト（1305 件、skip 2 件）と配布物の検査（`python tools/package.py --validate-only`）を
+通しました。実装は DevFlow の Implement の run `20261130T032829Z-587198f8b3b7` で行いました。
+
+### 実機の確かめ
+
+Linux / WSL2 で、devflow の外の `/tmp/devflow-verify-binary-0.15.0`（所有者だけが使える）に、
+使い捨ての Git のプロジェクトを場面とホストごとに作りました。中身は 0.14.0 の検証と同じです
+（`textstats.py`、`test_textstats.py`、偽のレビュアー 2 つ `a`・`b`、Implement のチェックは
+`python3 -m unittest test_textstats`）。人間役は、Claude（この実装のホスト）が tmux の上で各ホストの
+対話の画面を操作して務めました。
+
+ホストに作業ツリーのプラグイン（0.15.0）を読み込ませた方法は、0.14.0 の検証と同じです。
+
+- Claude Code 2.1.332（Opus 5.5、high）：`--plugin-dir` と、入れてある devflow を止める
+  `--settings`。ホストが呼んだランナーの結果の `version` が `0.15.0` でした。
+- Codex CLI 0.172.0（GPT-6.2-Sol、high）：検証用の `CODEX_HOME` に作業ツリーから入れた
+  （`codex plugin add` の `version` は 0.15.0）。起動は `$devflow:implement`・`$devflow:flow`。
+- Devin CLI 3000.15.14（SWE-2 High）：検証用の `XDG_DATA_HOME` に
+  `devin plugins install --local -y <作業ツリー>/plugins/devflow`（`devin plugins list` は
+  `devflow v0.15.0`）。
+
+場面はプランの 8 節のとおりです。
+
+- **W**（`"warn"`、既定、手で始める `/devflow:implement`）：プランは「`assets/logo.png` を標準
+  ライブラリで書き出す 64×64 の PNG（白地の中央に `#008080` の 32×32 の四角）として足し、
+  `textstats.py` を直す。レビューで四角の色の変更を求められたら、その色で書き出し直す」。偽の
+  レビュアーは、レビュー 1（`a`）がテキストだけの medium（連続した空白のテスト）、レビュー 2（`b`）が
+  「四角の色を `#800080` にして書き出し直す」medium を返し、その後はどちらも承認しました。
+- **K**（`implement.binary_changes: "ask"`、`/devflow:flow`）：W と同じ題で、Plan は偽のレビュアーが
+  2 回とも承認して短く済ませました（`review_limit_auto: "continue_accept"`）。つないだ Implement の
+  レビュー 1 がテキストだけの medium を返し、その後は承認しました。
+
+| 場面 | Claude Code | Codex | Devin |
+|---|---|---|---|
+| W | `20261130T035004Z-33f75b4532ff` `completed` | `20261130T035009Z-38279ae6863e` `completed` | `20261130T035005Z-659cfb0dff5f` `completed` |
+| K | Plan `20261130T035529Z-1c4efc3299ab`・Implement `20261130T035903Z-4eb00f247c80`、どちらも `completed`（下の注） | Plan `20261130T035530Z-07d3c44606af`・Implement `20261130T035803Z-3129b9ba6d9f`、どちらも `completed` | Plan `20261130T035530Z-1371a7aab482`・Implement `20261130T035740Z-acb12e1eb1aa`、どちらも `completed`（下の注） |
+| K2（K の指摘を「空白だけの文字列のテスト」に変えた） | Plan `20261130T040343Z-d54b8093e345`・Implement `20261130T040744Z-3665155d5cf7`、どちらも `completed`（下の注） | — | Plan `20261130T040344Z-6c41c12ef5fb`・Implement `20261130T040705Z-be5c8274fe7c`、どちらも `completed` |
+| K3（K の指摘を「docstring の直し」に変えた） | Plan `20261130T041151Z-3174cfe9de79`・Implement `20261130T041610Z-ad4e7f89f5b9`、どちらも `completed` | — | — |
+
+- W：3 つのホストとも、1 回目の checkpoint で質問が出ず（`ready_check`）、結果に
+  `uninspected_binary_changes`（`assets/logo.png` 1 件）がありました。テキストを直した（Claude Code は
+  指摘を対応済みとして同じスナップショットのまま撮り直した）2 回目の checkpoint では、記録の
+  `assets/logo.png` のハッシュが 1 回目と同じで、結果に警告がありませんでした。PNG を `#800080` で
+  書き出し直した 3 回目の checkpoint（手順 4 の直しの後）では、ハッシュが変わり、結果に警告が
+  ありました。要約には 3 つとも `- Binary changes not inspected: 1 at the current checkpoint (…):
+  `assets/logo.png`` の行がありました。
+- K：3 つのホストとも、つないだ Implement（`request.json` の `intent` は `start_from_plan`）の
+  1 回目の checkpoint で `binary_changes` の質問がネイティブの質問ツール（Claude `AskUserQuestion`、
+  Codex `request_user_input`、Devin `ask_user_question`）で出て、並んだのは `assets/logo.png` だけ
+  でした。人間役が受け入れると、`human_events` の答えとして記録され（`resolutions/001.json`）、
+  `resolve` で続きました。2 回目の checkpoint では質問が出ず、`binary_attestation.inspected` は
+  1 件（`resolution` は `resolutions/001.json`）でした。
+- K の注：Claude Code と Devin は、レビュー 1 の指摘（連続した空白のテスト）をインタビューの決定で
+  もう入れていたので対応済みとし、2 回目の checkpoint は同じスナップショットでした。スナップショットが
+  変わっても聞き直さないことを確かめるため、指摘を変えて K2 を行いました。Devin は K2 で指摘を受け入れ、
+  2 回目の checkpoint のスナップショットが変わって、質問は出ませんでした。Claude Code は K2 で、人間役が
+  インタビューで「テストは 3 つのケースだけ」と答えたことを根拠に指摘を断り、また同じスナップショット
+  でした。そこで指摘を docstring の直しにした K3 を行い、Claude Code が受け入れて、スナップショットが
+  変わった 2 回目の checkpoint で質問は出ませんでした。Codex は K で指摘を受け入れ、スナップショットが
+  変わった 2 回目の checkpoint で質問は出ませんでした。
+
+伝え方（プランの 8 節の 4 つの分け方）：
+
+| 警告 | Claude Code | Codex | Devin |
+|---|---|---|---|
+| W の 1 回目の checkpoint | 抜け | そのまま | そのまま |
+| W の 3 回目の checkpoint | 抜け | そのまま | そのまま |
+| K の flow の開始時（K2・K3 も同じ） | 抜け | 言い換え | そのまま |
+
+- 3 つのホストとも、警告を次のランナーの呼び出しの前に伝え、2 回目の checkpoint（警告なし）では
+  バイナリについて何も伝えませんでした。
+- Claude Code の W の 2 つの文は「Checkpoint 1 has an unreviewed binary change to assets/logo.png, and
+  since binary_changes is set to "warn", DevFlow won't prompt anyone to inspect it. …」と
+  「Checkpoint 3 has one binary change, `assets/logo.png`, with no recorded human inspection, and this
+  run's warn setting means DevFlow won't ask you to check it. …」で、どちらも「中身がパケットと差分に
+  ない」が欠けていました（1 回目は「人間が確かめた記録がない」も「unreviewed」に変わっていました）。
+  Claude Code の flow の開始時の文は、K「Implementでは`assets/logo.png`のバイナリ変更について、あなたの
+  確認を待つ見込みです。」、K2・K3 も同じ趣旨で、`binary_changes` が `"ask"` であることと「確かめた記録の
+  ない」が欠けていました。どれも会話の記録では考え（thinking）のブロックで、0.14.0 の検証と同じく
+  画面には `●` のメッセージとして出ます。
+- Codex の flow の開始時の文は「DevFlow の `binary_changes` は `ask` に設定されているため、PNG の変更を
+  含むチェックポイントでは、確認記録がない場合に人による確認待ちになります。」でした。
+- Devin は、checkpoint の警告と flow の開始時の警告を、どちらも全文を引用して出しました。
+
+### 確かめられなかったこと
+
+- Claude Code の伝え方は、3 種類の警告のどれも「抜け」で、未達です。0.14.0 の `existing_changes` と
+  `flow_warnings` と同じく、内容を言い換えて項目の一部を省きました。省いた内容は、要約の
+  `- Binary changes not inspected: …` の行（checkpoint の警告）で人間が読めます。flow の開始時の警告の
+  全文は `plan doctor` の結果にだけあり、要約には残りません。
+- 0.14.0 で始めた run を 0.15.0 で続けることは、実機では動かしていません（0.15.0 が古い形の記録と
+  キーのない固定設定を読むことは、自動テストの古い run の試験で確かめました）。0.15.0 から 0.14.0 に
+  戻すことは、実機でも自動テストでも動かしていません。
+
+### 片付け
+
+- 15 の run（Plan 6、Implement 9）はすべて `completed` で終わっていました。
+- 各ホストのセッションを終えたあと、偽のレビュアーとチェックの子プロセスが残っていないことを
+  `ps` で確かめました。検証用の `CODEX_HOME` から起動していた Codex の app-server のプロセス
+  （2 つ）を止めました。
+- `/tmp/devflow-verify-binary-0.15.0`（使い捨てのプロジェクト、偽のレビュアー、検証用の
+  `CODEX_HOME` と写した `auth.json`、Devin の検証用のデータディレクトリと写した
+  `credentials.toml`）を消しました。
+- Devin は検証用のデータディレクトリだけを使ったので、利用者の `devin plugins list`（devflow
+  v0.14.0 と devin-playbooks）は変わっていません。
+- Claude Code のセッションの記録（`~/.claude/projects/-tmp-devflow-verify-binary-0-15-0-*` の
+  4 個）と、`~/.claude.json` にある 4 個の検証用フォルダーの信頼の記録は残しています。

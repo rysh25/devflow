@@ -5,6 +5,7 @@
   "review_limit_auto_extra_reviews": 6,
   "review_limit_auto_final": "ask",
   "max_check_attempts": 3,
+  "binary_changes": "warn",
   "max_plan_bytes": 1048576,
   "snapshot": {
     "mode": "git",

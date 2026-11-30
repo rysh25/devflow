@@ -463,6 +463,9 @@ def flow_warnings(project: Path, host: str, plan_state: dict) -> list[str]:
         warnings.append('Plan review_limit_auto is "ask": the Plan review limit waits for the human.')
     if implement is not None and implement["review_limit_auto"] == "ask":
         warnings.append('Implement review_limit_auto is "ask": the Implement review limit waits for the human.')
+    if implement is not None and implement["binary_changes"] == "ask":
+        warnings.append('Implement binary_changes is "ask": a checkpoint with binary changes that have no '
+                        "recorded human inspection waits for the human.")
     if not config["publish"]["enabled"]:
         warnings.append("Plan publication is disabled: the flow stops after Plan and does not start Implement.")
     if problem is not None:

@@ -205,6 +205,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(reports(), [
             'Plan review_limit_auto is "ask": the Plan review limit waits for the human.',
             "Plan publication is disabled: the flow stops after Plan and does not start Implement."])
+        # Implement binary_changes "ask" waits too; it comes after Implement's review limit and before publication.
+        self.assertEqual(reports({"implement": {"checks": checks, "binary_changes": "ask"}}), [
+            'Plan review_limit_auto is "ask": the Plan review limit waits for the human.',
+            'Implement review_limit_auto is "ask": the Implement review limit waits for the human.',
+            'Implement binary_changes is "ask": a checkpoint with binary changes that have no recorded human '
+            "inspection waits for the human.",
+            "Plan publication is disabled: the flow stops after Plan and does not start Implement."])
         # A /devflow:plan run has none.
         self.assertIsNone(self.flow_doctor("/devflow:plan third request", {})())
         # Implement's warnings use the owner host's settings, also when another host inspects the run.

@@ -10,6 +10,17 @@ from .snapshot import validate_patterns
 
 #: The snapshot settings; the scope's size is never limited.
 SNAPSHOT_FIELDS = frozenset({"mode", "include", "exclude", "context_paths", "max_packet_bytes"})
+BINARY_CHANGES_KEY = "binary_changes"
+BINARY_CHANGES_MODES = ("warn", "ask")
+
+
+def binary_changes_mode(config: dict) -> str:
+    """Whether a checkpoint asks the human about binary changes with no recorded
+    inspection (``ask``) or only warns (``warn``); ``ask`` for a run frozen without it."""
+    mode = config.get(BINARY_CHANGES_KEY, "ask")
+    if type(mode) is not str or mode not in BINARY_CHANGES_MODES:
+        raise DevFlowError('binary_changes must be "warn" or "ask"')
+    return mode
 
 
 def _integer(value, low, high, name):
@@ -30,13 +41,14 @@ def validate_stage(value: dict) -> dict:
 def _validate(value: dict, *, match_reviewer_limit: bool) -> dict:
     fields = {"schema_version", "max_reviews", "max_check_attempts", "max_plan_bytes", "snapshot",
               "reviewers", "checks", "review_limit_auto", "review_limit_auto_extra_reviews",
-              "review_limit_auto_final"}
+              "review_limit_auto_final", BINARY_CHANGES_KEY}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get("schema_version")) is not int or value.get("schema_version") != 1):
         raise DevFlowError("Invalid configuration fields or schema_version; compare config/defaults.json")
     check_limit_auto(value, combination=match_reviewer_limit)
     validate_limit(value["max_reviews"])
     _integer(value["max_check_attempts"], 1, 10, "max_check_attempts")
+    binary_changes_mode(value)
     _integer(value["max_plan_bytes"], 1024, 8 * 1024 * 1024, "max_plan_bytes")
     snapshot = value["snapshot"]
     if not isinstance(snapshot, dict):

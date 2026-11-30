@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from devflow_core import router
 from devflow_core.common import runs, sessions
+from devflow_core.common import summary as summary_module
 from devflow_core.common.errors import DevFlowError, ProcessCleanupError, ReviewerError
 from devflow_core.common.paths import PLUGIN_ROOT
 from devflow_core.common.storage import atomic_write_json, digest, json_bytes, read_json
@@ -1424,25 +1425,6 @@ class HumanEvidenceTests(EngineFixture):
         self.assertEqual(self.packets[-1]["human_resolutions"][-1]["human_event"]["event_id"], evidence)
         self.assertEqual(self.review()["status"], "completed")
 
-    def test_binary_changes_require_specific_human_attestation(self):
-        self.start()
-        (self.project / "asset.bin").write_bytes(b"\x00binary\xffcontent")
-        result = self.checkpoint()
-        self.assertEqual(result["status"], "awaiting_human")
-        self.assertEqual(result["escalation"]["detail"]["kind"], "binary_changes")
-        self.assertEqual(result["escalation"]["detail"]["snapshot_id"], result["candidate"]["snapshot_id"])
-        with self.assertRaises(DevFlowError):
-            self.engine.check(self.run_id, self.session)
-        evidence = self.answer("I inspected asset.bin with its native viewer and approve these bytes.")
-        result = self.engine.resolve(self.run_id, self.session, evidence, "continue", "The actual binary was inspected by the user.")
-        self.assertEqual(result["status"], "ready_check")
-        self.assertEqual(result["binary_attestation"]["snapshot_id"], result["candidate"]["snapshot_id"])
-        self.engine.check(self.run_id, self.session)
-        self.review()
-        self.assertEqual([x["path"] for x in self.packets[-1]["changes"] if x["binary"]], ["asset.bin"])
-        self.assertIn("Binary files", Path(self.packets[-1]["diff_path"]).read_text(encoding="utf-8"))
-        self.assertIsNotNone(self.packets[-1]["binary_attestation"])
-
     def test_changed_snapshot_cannot_reuse_manual_answer(self):
         self.config["checks"] = []
         self.write_config()
@@ -1606,6 +1588,238 @@ class HumanEvidenceTests(EngineFixture):
         self.assertIsNone(result["prefilled_questions"])
         self.assertIn("Invalid human event record", result["events_error"])
         self.assertIsNone(self.engine.status(self.run_id)["prefilled_questions"])
+
+
+LINE = ("- Binary changes not inspected: {} at the current checkpoint (contents not in the review packet or diff; "
+        "no human inspection recorded): {}")
+
+
+class BinaryChangesTests(EngineFixture):
+    def binary(self, name="asset.bin", data=b"\x00binary\xffcontent"):
+        (self.project / name).write_bytes(data)
+        return digest(data)
+
+    def ask_mode(self):
+        self.config["binary_changes"] = "ask"
+        self.write_config()
+
+    def asked(self, result):
+        """The paths the open binary_changes question names."""
+        self.assertEqual(result["status"], "awaiting_human")
+        self.assertEqual(result["escalation"]["detail"]["kind"], "binary_changes")
+        prefix = "Review these binary changes independently and confirm whether their contents are acceptable: "
+        [question] = result["escalation"]["questions"]
+        self.assertTrue(question.startswith(prefix))
+        return question[len(prefix):].split(", ")
+
+    def inspected(self):
+        return sorted((entry["path"], entry["before_sha256"], entry["after_sha256"])
+                      for entry in (self.state()["binary_attestation"] or {"inspected": []})["inspected"])
+
+    def inspect(self):
+        evidence = self.answer("I inspected the binary files with their native viewers.")
+        result = self.engine.resolve(self.run_id, self.session, evidence, "continue", "The user inspected them.")
+        self.assertEqual(result["status"], "ready_check")
+        return result
+
+    def text_change(self, value):
+        self.source.write_text(f"VALUE = {value}\n", encoding="utf-8")
+        result = self.checkpoint()
+        self.assertEqual(result["status"], "ready_check")
+        return result
+
+    def change_state(self, change):
+        state = self.state()
+        change(state)
+        atomic_write_json(self.run / "state.json", state)
+
+    def freeze(self, change):
+        """Change the frozen configuration as an older version froze it (state, config.json and its digest agree)."""
+        def apply(state):
+            change(state["config"])
+            data = json_bytes(state["config"])
+            (self.run / "config.json").write_bytes(data)
+            state["artifacts"]["config.json"] = digest(data)
+        self.change_state(apply)
+
+    def test_ask_asks_and_records_each_inspected_change(self):
+        self.ask_mode()
+        self.start()
+        sha = self.binary()
+        result = self.checkpoint()
+        self.assertEqual(self.asked(result), ["asset.bin"])
+        self.assertEqual(result["escalation"]["reason"], "The review packet and diff do not contain binary contents, "
+                                                         "and no human inspection of these changes is recorded")
+        self.assertEqual(result["escalation"]["detail"]["snapshot_id"], result["candidate"]["snapshot_id"])
+        self.assertNotIn("uninspected_binary_changes", result)
+        with self.assertRaises(DevFlowError):
+            self.engine.check(self.run_id, self.session)
+        result = self.inspect()
+        self.assertEqual(result["binary_attestation"], {"inspected": [
+            {"path": "asset.bin", "before_sha256": None, "after_sha256": sha, "resolution": "resolutions/001.json"}]})
+        self.engine.check(self.run_id, self.session)
+        self.review()
+        packet = self.packets[-1]
+        self.assertEqual([x["path"] for x in packet["changes"] if x["binary"]], ["asset.bin"])
+        self.assertIn("Binary files", Path(packet["diff_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(packet["uninspected_binary_changes"], [])
+        self.assertNotIn("binary_attestation", packet)
+
+    def test_ask_asks_only_about_binary_changes_with_no_recorded_inspection(self):
+        self.ask_mode()
+        kept = self.binary("kept.bin", b"\x00kept")  # in the baseline
+        self.start()
+        first = self.binary("a.bin", b"\x00first")
+        self.assertEqual(self.asked(self.checkpoint()), ["a.bin"])
+        self.inspect()
+        self.text_change(2)  # the same binary is not asked again
+        second_b = self.binary("b.bin", b"\x00b")
+        self.assertEqual(self.asked(self.checkpoint()), ["b.bin"])
+        self.inspect()
+        second = self.binary("a.bin", b"\x00second")
+        self.assertEqual(self.asked(self.checkpoint()), ["a.bin"])
+        # Only records matching this checkpoint's binary changes stay.
+        self.assertEqual(self.inspected(), [("b.bin", None, second_b)])
+        self.inspect()
+        self.assertEqual(self.inspected(), [("a.bin", None, second), ("b.bin", None, second_b)])
+        (self.project / "kept.bin").unlink()  # a deletion is asked too
+        self.assertEqual(self.asked(self.checkpoint()), ["kept.bin"])
+        self.inspect()
+        self.assertIn(("kept.bin", kept, None), self.inspected())
+        (self.project / "b.bin").unlink()  # added and removed: no longer a change
+        self.text_change(3)
+        self.assertEqual(self.inspected(), [("a.bin", None, second), ("kept.bin", kept, None)])
+        self.binary("a.bin", b"\x00first")  # back to an earlier content: asked again
+        self.assertEqual(self.asked(self.checkpoint()), ["a.bin"])
+        self.inspect()
+        self.assertEqual(self.inspected(), [("a.bin", None, first), ("kept.bin", kept, None)])
+        self.text_change(4)  # everything inspected
+        self.engine.check(self.run_id, self.session)
+        self.review()
+        self.assertEqual(self.packets[-1]["uninspected_binary_changes"], [])
+
+    def test_warn_is_the_default_and_warns_when_the_binary_changes_differ(self):
+        self.start()
+        self.binary()
+        result = self.checkpoint()
+        self.assertEqual((result["status"], result["escalation"]), ("ready_check", None))
+        warning = result["uninspected_binary_changes"]
+        self.assertEqual((warning["count"], warning["paths"]), (1, ["asset.bin"]))
+        self.assertTrue(warning["warning"].startswith(
+            "Checkpoint 1 has 1 binary changes with no recorded human inspection: `asset.bin`. The review packet and "
+            "diff do not contain the files' contents"))
+        self.assertIn('binary_changes setting is "warn", so DevFlow does not ask the human', warning["warning"])
+        self.assertIsNone(self.state()["binary_attestation"])
+        self.assertNotIn("uninspected_binary_changes", self.text_change(2))
+        self.binary(data=b"\x00changed")
+        self.assertEqual(self.checkpoint()["uninspected_binary_changes"]["paths"], ["asset.bin"])
+        self.binary("new.bin", b"\x00new")  # every uninspected change is listed, not only the new one
+        self.assertEqual(self.checkpoint()["uninspected_binary_changes"]["paths"], ["asset.bin", "new.bin"])
+        (self.project / "asset.bin").unlink()
+        (self.project / "new.bin").unlink()
+        self.assertNotIn("uninspected_binary_changes", self.text_change(3))
+
+    def test_warn_does_not_warn_when_every_binary_change_has_an_inspection_record(self):
+        self.start()
+        first, second = self.binary("a.bin", b"\x00a"), self.binary("b.bin", b"\x00b")
+        self.checkpoint()
+        # As a run answered by an older version left it.
+        self.change_state(lambda state: state.update(binary_attestation={"inspected": [
+            {"path": "a.bin", "before_sha256": None, "after_sha256": first, "resolution": "resolutions/001.json"},
+            {"path": "b.bin", "before_sha256": None, "after_sha256": second, "resolution": "resolutions/001.json"}]}))
+        (self.project / "b.bin").unlink()
+        self.assertNotIn("uninspected_binary_changes", self.checkpoint())
+        self.assertEqual(self.inspected(), [("a.bin", None, first)])
+
+    def test_uninspected_binary_changes_reach_the_packet_and_the_summary(self):
+        self.start()
+        self.binary()
+        self.checkpoint()
+        self.engine.check(self.run_id, self.session)
+        self.review()
+        self.assertEqual(self.packets[-1]["uninspected_binary_changes"], ["asset.bin"])
+        self.assertNotIn("binary_attestation", self.packets[-1])
+        self.assertEqual(engine_module.summary_source(self.engine.store, self.state())["uninspected_binary_changes"],
+                         ["`asset.bin`"])
+        result = self.engine.cancel(self.run_id, self.session, "Stop here.")
+        line = LINE.format(1, "`asset.bin`")
+        self.assertIn(line, result["review_summary_markdown"])
+        self.assertIn(line, summary_module.render(result["report"]["review_summary"]))
+        self.start()
+        self.ready()
+        self.assertNotIn("Binary changes not inspected",
+                         self.engine.cancel(self.run_id, self.session, "Stop here.")["review_summary_markdown"])
+
+    def test_a_cancelled_ask_run_reports_the_uninspected_changes(self):
+        self.ask_mode()
+        self.start()
+        self.binary()
+        self.checkpoint()
+        result = self.engine.cancel(self.run_id, self.session, "Stop at the question.")
+        self.assertIn(LINE.format(1, "`asset.bin`"), result["review_summary_markdown"])
+
+    def test_a_run_frozen_without_the_setting_asks(self):
+        self.start()
+        self.freeze(lambda config: config.pop("binary_changes"))  # as 0.14.0 froze it
+        self.binary()
+        self.assertEqual(self.asked(self.checkpoint()), ["asset.bin"])
+
+    def test_a_0_14_0_attestation_counts_for_its_checkpoint_until_the_next_one_converts_it(self):
+        self.start()
+        sha = self.binary()
+        self.checkpoint()
+        self.freeze(lambda config: config.pop("binary_changes"))
+        snapshot_id = self.state()["candidate"]["snapshot_id"]
+        old = {"snapshot_id": snapshot_id, "resolution": "resolutions/001.json"}
+        self.change_state(lambda state: state.update(binary_attestation=old))
+        self.engine.check(self.run_id, self.session)
+        self.assertEqual(engine_module.summary_source(self.engine.store, self.state())["uninspected_binary_changes"], [])
+        self.review()
+        self.assertEqual(self.packets[-1]["uninspected_binary_changes"], [])
+        self.assertEqual(self.state()["binary_attestation"], old)
+        self.text_change(2)
+        self.assertEqual(self.state()["binary_attestation"], {"inspected": [
+            {"path": "asset.bin", "before_sha256": None, "after_sha256": sha, "resolution": "resolutions/001.json"}]})
+
+    def test_a_0_14_0_attestation_of_another_snapshot_does_not_count(self):
+        self.start()
+        self.binary()
+        self.checkpoint()
+        self.freeze(lambda config: config.pop("binary_changes"))
+        self.change_state(lambda state: state.update(
+            binary_attestation={"snapshot_id": "0" * 64, "resolution": "resolutions/001.json"}))
+        self.source.write_text("VALUE = 2\n", encoding="utf-8")
+        self.assertEqual(self.asked(self.checkpoint()), ["asset.bin"])
+
+    def test_an_unknown_attestation_shape_is_refused(self):
+        self.start()
+        entry = {"path": "asset.bin", "before_sha256": None, "after_sha256": "0" * 64, "resolution": "resolutions/001.json"}
+        for bad in ({"inspected": "all"}, {"inspected": [{**entry, "resolution": None}]},
+                    {"inspected": [{**entry, "path": ["asset.bin"]}]}, {"inspected": [{**entry, "after_sha256": 1}]},
+                    {"inspected": [entry, {**entry, "resolution": "resolutions/002.json"}]},
+                    {"snapshot_id": "0" * 64, "resolution": None}, {"snapshot_id": None, "resolution": "resolutions/001.json"}):
+            with self.subTest(bad=bad):
+                self.change_state(lambda state: state.update(binary_attestation=bad))
+                with self.assertRaisesRegex(DevFlowError, "Incompatible/corrupt run state: binary_attestation"):
+                    self.checkpoint()
+
+    def test_an_answer_keeps_only_the_records_matching_the_checkpoint(self):
+        self.ask_mode()
+        self.start()
+        sha = self.binary()
+        self.asked(self.checkpoint())
+        stale = {"path": "asset.bin", "before_sha256": None, "after_sha256": "0" * 64, "resolution": "resolutions/000.json"}
+        self.change_state(lambda state: state.update(binary_attestation={"inspected": [stale]}))
+        self.inspect()
+        self.assertEqual(self.inspected(), [("asset.bin", None, sha)])
+
+    def test_the_setting_stays_frozen_when_the_project_settings_change(self):
+        self.start()
+        self.ask_mode()
+        self.binary()
+        result = self.checkpoint()
+        self.assertEqual(result["status"], "ready_check")
+        self.assertIn("uninspected_binary_changes", result)
 
 
 class RecoveryAndIntegrityTests(EngineFixture):
@@ -2246,6 +2460,22 @@ class DirtyGitProjectTests(EngineFixture):
         self.git("init", "--quiet")
         self.git("add", "--all")
         self.git("-c", "user.name=DevFlow offline tests", "-c", "user.email=tests@example.invalid", "commit", "--quiet", "-m", "Fixture baseline")
+
+    def test_deleting_a_committed_binary_is_asked_about_in_ask_mode(self):
+        data = b"\x00committed binary"
+        (self.project / "asset.bin").write_bytes(data)
+        self.config["binary_changes"] = "ask"
+        self.clean_git()
+        self.start()
+        (self.project / "asset.bin").unlink()
+        result = self.checkpoint()
+        self.assertEqual((result["status"], result["escalation"]["detail"]["kind"]), ("awaiting_human", "binary_changes"))
+        self.assertTrue(result["escalation"]["questions"][0].endswith(": asset.bin"))
+        evidence = self.answer("I checked that removing the binary is intended.")
+        self.engine.resolve(self.run_id, self.session, evidence, "continue", "The user confirmed the deletion.")
+        self.assertEqual(self.state()["binary_attestation"], {"inspected": [
+            {"path": "asset.bin", "before_sha256": digest(data), "after_sha256": None,
+             "resolution": "resolutions/001.json"}]})
 
     def test_no_record_holds_the_contents_of_an_unchanged_file(self):
         sentinel = "UNCHANGED-FILE-CONTENTS-5d2c41"
