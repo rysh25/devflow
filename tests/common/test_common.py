@@ -458,6 +458,55 @@ class SharedSettingsTests(unittest.TestCase):
                 check_review_config({name: value for name, value in frozen.items() if name != key})
                 self.path.unlink()
 
+    def test_binary_changes_is_an_implement_setting_read_as_ask_when_frozen_without_it(self):
+        from devflow_core.implement.config import binary_changes_mode
+        key, local = "binary_changes", self.project / "devflow.config.local.json"
+        self.assertEqual(self.config("implement")[key], "warn")
+        # Each Implement layer overrides the earlier one, in the README's order (earliest first).
+        layers = [(self.path, ("implement",)), (self.path, ("hosts", "claude", "implement")),
+                  (local, ("implement",)), (local, ("hosts", "claude", "implement"))]
+        documents = {self.path: {"schema_version": 1}, local: {"schema_version": 1}}
+        values = []
+        for number, (path, names) in enumerate(layers):
+            holder = documents[path]
+            for name in names:
+                holder = holder.setdefault(name, {})
+            holder[key] = ("ask", "warn")[number % 2]
+            values.append(holder[key])
+        for path, document in documents.items():
+            atomic_json(path, document)
+        for (path, names), value in reversed(list(zip(layers, values))):
+            self.assertEqual(self.config("implement")[key], value)
+            holder = documents[path]
+            for name in names:
+                holder = holder[name]
+            del holder[key]
+            atomic_json(path, documents[path])
+        self.assertEqual(self.config("implement")[key], "warn")
+        local.unlink()
+        # Another launch host's block never applies.
+        atomic_json(self.path, {"schema_version": 1, "hosts": {"codex": {"implement": {key: "ask"}}}})
+        self.assertEqual(self.config("implement")[key], "warn")
+        self.assertEqual(self.config("implement", host="codex")[key], "ask")
+        # Not a shared setting: the root and hosts.<host> refuse it, naming where it is.
+        for document, error in (({key: "ask"}, "Unknown devflow.config.json keys: binary_changes"),
+                                ({"hosts": {"claude": {key: "ask"}}},
+                                 "devflow.config.json: hosts.claude: unknown keys: binary_changes")):
+            with self.subTest(document=document):
+                atomic_json(self.path, {"schema_version": 1, **document})
+                with self.assertRaisesRegex(DevFlowError, error):
+                    self.config("implement")
+        for bad in ("never", True, 1, None):
+            for document, position in (({"implement": {key: bad}}, "implement"),
+                                       ({"hosts": {"claude": {"implement": {key: bad}}}}, "hosts.claude.implement")):
+                with self.subTest(value=bad, position=position):
+                    atomic_json(self.path, {"schema_version": 1, **document})
+                    with self.assertRaisesRegex(DevFlowError,
+                                                f'devflow.config.json: {position}: binary_changes must be "warn" or "ask"'):
+                        self.config("implement")
+        # A run frozen by 0.14.0 has no value: it reads as ask.
+        self.assertEqual(binary_changes_mode({}), "ask")
+
     def test_the_removed_setting_names_its_place_and_its_replacement(self):
         local = self.project / "devflow.config.local.json"
         places = {"": {"auto_accept_at_review_limit": True},

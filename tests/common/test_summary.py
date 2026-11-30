@@ -262,6 +262,18 @@ class RenderTests(unittest.TestCase):
                 self.assertNotIn("Existing changes", text)
         self.assertEqual(self.render(), self.render(chained_from=None, existing_changes=None))
 
+    def test_uninspected_binary_changes_have_one_line_after_the_existing_changes(self):
+        lines = self.render(flow="implement", existing_changes=["`a.py`"],
+                            uninspected_binary_changes=["`logo.png`", "`voice.opus`"]).splitlines()
+        self.assertEqual(lines[3:5], [
+            "- Existing changes at start: 1 touching the snapshot scope (part of the baseline, not reviewed): `a.py`",
+            "- Binary changes not inspected: 2 at the current checkpoint (contents not in the review packet or diff; "
+            "no human inspection recorded): `logo.png`, `voice.opus`"])
+        for empty in (None, []):
+            with self.subTest(empty=empty):
+                self.assertNotIn("Binary changes not inspected",
+                                 self.render(flow="implement", uninspected_binary_changes=empty))
+
     def test_what_stays_in_the_data(self):
         text = self.render(status="accepted", human_acceptance={
             "event_ids": ["e1"], "answer": "Accept", "version": "hash9", "accepted_at": "2026-11-05T03:05:44+00:00",

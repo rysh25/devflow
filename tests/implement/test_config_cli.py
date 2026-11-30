@@ -205,7 +205,7 @@ class ConfigCliTests(unittest.TestCase):
         from devflow_core import router
         from devflow_core.common.paths import PLUGIN_ROOT
         atomic_write_json(self.project / "devflow.config.json",
-                          {"schema_version": 1, "implement": {"snapshot": {"mode": "files"}}})
+                          {"schema_version": 1, "implement": {"snapshot": {"mode": "files"}, "binary_changes": "ask"}})
         plan = self.project / "plan.md"
         plan.write_text("# Plan\n\nDo it.\n", encoding="utf-8")
         router.handle_hook({"hook_event_name": "UserPromptSubmit", "cwd": str(self.project), "session_id": session,
@@ -236,6 +236,9 @@ class ConfigCliTests(unittest.TestCase):
                 verified.assert_called_once()
                 self.assertEqual({call.kwargs["cwd"] for call in probe.call_args_list}, {self.project})
                 self.assertEqual(result["reviewer_cwd"], str(self.project))
+                # A manually started Implement gets no flow warnings, whatever its settings.
+                self.assertEqual(result["config"]["binary_changes"], "ask")
+                self.assertNotIn("flow_warnings", result)
 
     def test_doctor_never_checks_reviewers_in_a_workspace_that_fails_verification(self):
         state = self.started_run()

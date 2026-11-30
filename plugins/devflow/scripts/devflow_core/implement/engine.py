@@ -7,13 +7,14 @@ from pathlib import Path, PurePosixPath
 import subprocess
 
 from . import checks, snapshot
+from .config import binary_changes_mode
 from .review import validate_review
 from .workspace import branch, verify_workspace
 from ..common.errors import DevFlowError, ProcessCleanupError
 from ..common.process import cleanup_failure, reraise_wrapped_cause
 from ..common.review import (LIMIT_AUTO_DIR, LIMIT_AUTO_KEY, LIMIT_AUTO_SOURCE, LIMIT_DECISIONS, REVIEW_BUDGET,
                              accept_entry, after_review_failure, all_approved, ask_at_limit, automatic_decisions,
-                             check_auto_accept, check_limit_auto, decide_at_limit, final_accept_warning, final_fields,
+                             check_auto_accept, check_limit_auto, code_span, decide_at_limit, final_accept_warning, final_fields,
                              limit_auto_records, next_reviewer)
 from ..common import summary
 from ..common.reviewers import preflight, prepare_review, recorded_cli_version, review_tokens, run_review
@@ -121,15 +122,30 @@ class Engine(RunEngine):
             self._artifact(state,base+".diff",diff.encode("utf-8"))
             self._artifact(state,base+"-summary.md",summary.encode("utf-8"))
             prior = (state.get("candidate") or {}).get("snapshot_id")
+            read = lambda relative: self.store.record_json(state, relative)
+            # Inspection records follow the binary changes (path, before/after hashes), not the
+            # snapshot ID: only those matching this checkpoint's binary changes stay.
+            keys = {_binary_key(entry) for entry in binary_entries(record)}
+            inspected = [entry for entry in inspected_entries(state, read) if _binary_key(entry) in keys]
             if prior != current["snapshot_id"]:
                 state["approvals"] = {}
-                state["binary_attestation"] = None
             state.update(status="ready_check",checkpoint_count=number,validation=None,
+                binary_attestation=_attestation(inspected),
                 candidate={"snapshot_id":current["snapshot_id"],"path":base+".json","diff":base+".diff","summary":base+"-summary.md"})
-            if record["binary_changes"] and not state.get("binary_attestation"):
-                self._escalate(state,"binary_changes",["Review these binary changes independently and confirm whether their contents are acceptable: " + ", ".join(record["binary_changes"])],"ready_check","Text-only reviewers cannot inspect binary content")
+            pending = [entry["path"] for entry in uninspected_binary_changes(record, inspected)]
+            warning = None
+            if pending and binary_changes_mode(state["config"]) == "ask":
+                self._escalate(state,"binary_changes",["Review these binary changes independently and confirm whether their contents are acceptable: " + ", ".join(pending)],"ready_check","The review packet and diff do not contain binary contents, and no human inspection of these changes is recorded")
+            elif pending:
+                previous = read(f"snapshots/{number - 1:03}.json") if number > 1 else None
+                if keys != {_binary_key(entry) for entry in (binary_entries(previous) if previous else [])}:
+                    warning = _binary_warning(number, pending)
             self._save(state)
-        return self.status(run_id)
+        result = self.status(run_id)
+        if warning:
+            # Shown once by the host, like existing_changes; the review summary keeps the list.
+            result["uninspected_binary_changes"] = warning
+        return result
 
     def _accept_current(self, state):
         """The version the human accepts: the checkpoint the workspace still holds,
@@ -287,7 +303,9 @@ class Engine(RunEngine):
             "context_paths":list(state["config"]["snapshot"]["context_paths"]),
             "scope":{"mode":current["mode"],"excluded":current.get("excluded",[]),"limitations":current.get("scope_note")},
             "validation":state["validation"],"check_results":check_results,
-            "binary_attestation":state.get("binary_attestation"),"previous_reviews":history,
+            "uninspected_binary_changes":[entry["path"] for entry in uninspected_binary_changes(
+                record, inspected_entries(state, lambda relative: self.store.record_json(state, relative)))],
+            "previous_reviews":history,
             "reflections":[read_json(run/p) for p in state["reflections"]],
             "human_resolutions":resolutions}
         data = json_bytes(value)
@@ -535,7 +553,13 @@ class Engine(RunEngine):
                     # At the review limit, the next review request asks the human.
                     state["validation"] = {"snapshot_id":state["candidate"]["snapshot_id"],"kind":"manual","status":"human_attested","resolution":path}
                 elif kind == "binary_changes":
-                    state["binary_attestation"] = {"snapshot_id":state["candidate"]["snapshot_id"],"resolution":path}
+                    # The candidate is unchanged since the question, so these are the paths it asked about.
+                    read = lambda relative: self.store.record_json(state, relative)
+                    record = read(state["candidate"]["path"])
+                    keys = {_binary_key(entry) for entry in binary_entries(record)}
+                    inspected = [entry for entry in inspected_entries(state, read) if _binary_key(entry) in keys]
+                    added = [{**entry, "resolution": path} for entry in uninspected_binary_changes(record, inspected)]
+                    state["binary_attestation"] = _attestation(inspected + added)
                 elif kind == "check_budget":
                     state["check_attempts"] = 0  # Explicit human authorization, never a review-budget reset.
             self._save(state)
@@ -636,6 +660,70 @@ def validated_for(state: dict, snapshot_id: str) -> bool:
     validation = state.get("validation") or {}
     return (validation.get("snapshot_id") == snapshot_id
             and validation.get("status") in {"passed", "human_attested"})
+
+
+def binary_entries(record: dict) -> list[dict]:
+    """A checkpoint record's binary changes as ``{"path", "before_sha256", "after_sha256"}``
+    (``None`` on the side where the file is absent), in the record's order."""
+    binary = set(record["binary_changes"])
+    return [{"path": change["path"], "before_sha256": (change["before"] or {}).get("sha256"),
+             "after_sha256": (change["after"] or {}).get("sha256")}
+            for change in record["changes"] if change["path"] in binary]
+
+
+def _binary_key(entry: dict) -> tuple:
+    return entry["path"], entry["before_sha256"], entry["after_sha256"]
+
+
+def uninspected_binary_changes(record: dict, inspected: list[dict]) -> list[dict]:
+    """The record's binary changes with no inspection record of the same path and hashes."""
+    seen = {_binary_key(entry) for entry in inspected}
+    return [entry for entry in binary_entries(record) if _binary_key(entry) not in seen]
+
+
+_INSPECTED_FIELDS = {"path", "before_sha256", "after_sha256", "resolution"}
+
+
+def _inspected_entry(entry) -> bool:
+    return (isinstance(entry, dict) and set(entry) == _INSPECTED_FIELDS
+            and isinstance(entry["path"], str) and isinstance(entry["resolution"], str)
+            and all(entry[side] is None or isinstance(entry[side], str) for side in ("before_sha256", "after_sha256")))
+
+
+def inspected_entries(state: dict, read) -> list[dict]:
+    """The human's recorded inspections of binary changes (``read``: ``store.record_json``).
+
+    A 0.14.0 record ``{"snapshot_id", "resolution"}`` covered every binary change of that
+    snapshot and was cleared when the snapshot changed, so it counts for the candidate's
+    binary changes when it names the candidate and for none otherwise.
+    """
+    value = state.get("binary_attestation")
+    if value is None:
+        return []
+    if (isinstance(value, dict) and set(value) == {"inspected"} and isinstance(value["inspected"], list)
+            and all(_inspected_entry(entry) for entry in value["inspected"])
+            and len({_binary_key(entry) for entry in value["inspected"]}) == len(value["inspected"])):
+        return value["inspected"]
+    if (isinstance(value, dict) and set(value) == {"snapshot_id", "resolution"}
+            and isinstance(value["snapshot_id"], str) and isinstance(value["resolution"], str)):
+        candidate = state.get("candidate") or {}
+        if not candidate or value["snapshot_id"] != candidate["snapshot_id"]:
+            return []
+        return [{**entry, "resolution": value["resolution"]} for entry in binary_entries(read(candidate["path"]))]
+    raise DevFlowError("Incompatible/corrupt run state: binary_attestation")
+
+
+def _attestation(inspected: list[dict]) -> dict | None:
+    return {"inspected": inspected} if inspected else None
+
+
+def _binary_warning(number: int, paths: list[str]) -> dict:
+    return {"count": len(paths), "paths": paths, "warning": (
+        f"Checkpoint {number} has {len(paths)} binary changes with no recorded human inspection: "
+        f"{', '.join(code_span(path) for path in paths)}. The review packet and diff do not contain the files' "
+        "contents (a reviewer opens a binary file with its own tools only when it judges the file relevant), and "
+        "this run's binary_changes setting is \"warn\", so DevFlow does not ask the human to inspect them. "
+        "Inspect them yourself if their contents matter; the review summary lists them.")}
 
 
 def review_rounds(state):
@@ -792,6 +880,8 @@ def summary_source(store, state: dict, workspace: dict | None = None) -> dict:
         "chained_from": ({key: intent[key] for key in ("plan_run_id", "plan_path", "plan_hash")}
                          if intent.get("action") == CHAINED else None),
         "existing_changes": changes[1] if changes else None,
+        "uninspected_binary_changes": ([code_span(entry["path"]) for entry in uninspected_binary_changes(
+            read(candidate["path"]), inspected_entries(state, read))] if candidate else None),
         "created_at": state["created_at"], "finished_at": state["finished_at"],
         "review_count": len(attempts), "review_limit": state["review_limit"],
         "reviewers": [{"id": r["id"], "requested_model": r["model"], "requested_effort": r["effort"],
