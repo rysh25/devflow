@@ -425,6 +425,57 @@ class HostTests(RuntimeFixture):
                          (3, ['claude']))
         self.assertEqual(result['review_limit'], 3)
 
+    def test_interview_auto_option_freezes_the_plan_mode(self):
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'interview_auto':'ask'}})
+        context=self.prompt('/devflow:plan --interview-auto recommended -- 依頼')['hookSpecificOutput']['additionalContext']
+        run = self.record()['run']['run_id']
+        folder = self.run_dir('plan', run)
+        config = read_json(folder/'config.json')
+        self.assertEqual(config['interview_auto'], 'recommended')
+        self.assertEqual(read_json(folder/'state.json')['config']['interview_auto'], 'recommended')
+        self.assertEqual(read_json(folder/'request.json')['request'], '依頼')
+        self.assertIn('"interview_auto": "recommended"', context)
+        # Later settings changes and a resume do not touch the frozen mode.
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'interview_auto':'ask'}})
+        self.prompt(f'/devflow:resume {run}')
+        self.assertEqual(read_json(folder/'config.json'), config)
+        self.assertEqual(WORKFLOWS['plan'].engine(self.project, host='claude').status(run)['config']['interview_auto'],
+                         'recommended')
+
+    def test_the_plan_context_names_the_interview_mode(self):
+        context=self.prompt('/devflow:plan 依頼')['hookSpecificOutput']['additionalContext']
+        self.assertIn('"interview_auto": "ask"', context)
+
+    def test_a_configured_interview_mode_survives_a_settings_change_and_resume(self):
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'interview_auto':'recommended'}})
+        self.prompt('/devflow:plan 依頼')
+        run = self.record()['run']['run_id']
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'interview_auto':'ask'}})
+        context=self.prompt(f'/devflow:resume {run}')['hookSpecificOutput']['additionalContext']
+        self.assertIn(f'"run_id": "{run}"', context)
+        self.assertIn('"interview_auto": "recommended"', context)
+
+    def test_implement_refuses_interview_auto_at_the_hook_start_and_pending_doctor(self):
+        context=self.prompt('/devflow:implement --interview-auto recommended -- feature.md')['hookSpecificOutput']['additionalContext']
+        self.assertIn('did not accept', context)
+        self.assertIn('applies only to /devflow:plan and /devflow:flow', context)
+        self.assertFalse((self.project/'.devflow').exists())
+        # A pending start that never passed the hook check (its prompt rewritten here)
+        # is refused by implement start and by the pending start's implement doctor too.
+        self.prompt('/devflow:implement -- feature.md')
+        record=self.record()
+        record['pending_start']['event']['payload']['prompt']='/devflow:implement --interview-auto recommended -- feature.md'
+        sessions.write_record(self.project, record, WORKFLOWS)
+        output=io.StringIO()
+        with redirect_stdout(output), patch('devflow_core.cli.host_version',
+                                           return_value={'version': None, 'supported': True}):
+            code=cli.main(['--host','claude','--project',str(self.project),'--session',self.session,'implement','doctor'])
+        self.assertNotEqual(code, 0)
+        self.assertIn('applies only to /devflow:plan and /devflow:flow', output.getvalue())
+        with self.assertRaisesRegex(DevFlowError, 'applies only to /devflow:plan and /devflow:flow'):
+            router.runner_start(self.project,self.session,'implement','feature.md', host="claude")
+        self.assertEqual(list((self.project/'.devflow'/'runs'/'implement').glob('*')), [])
+
     def test_missing_host_fails_before_any_hook_or_mutation(self):
         for args in (['hook'], ['status'], ['doctor'], ['plan','status'], ['implement','doctor'],
                      ['--session','s','status'], ['plan','cancel']):

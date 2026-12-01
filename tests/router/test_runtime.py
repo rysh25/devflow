@@ -1470,6 +1470,10 @@ class FlowStartTests(RuntimeFixture):
         self.assertEqual(read_json(self.run_dir("plan", run_id) / "config.json")["max_reviews"], 2)
         self.assertEqual(read_json(self.run_dir("plan", run_id) / "request.json")["request"], "依頼")
 
+    def test_the_interview_mode_of_flow_applies_to_plan(self):
+        run_id = self.flow_run("/devflow:flow --interview-auto recommended -- 依頼")
+        self.assertEqual(read_json(self.run_dir("plan", run_id) / "config.json")["interview_auto"], "recommended")
+
     def test_an_unverifiable_marker_keeps_status_context_and_doctor(self):
         run_id = self.flow_run("/devflow:flow -- 依頼")
         (self.run_dir("plan", run_id) / "request.json").write_text('{"raw_prompt":"/devflow:flow x"}',
@@ -1620,6 +1624,15 @@ class ChainedStartTests(PlanRunFixture):
 
     def test_an_accepted_flow_plan_chains(self):
         self.assert_chains("accepted")
+
+    def test_a_recommended_flow_plan_chains_with_the_project_settings(self):
+        # --interview-auto is Plan's: the chained start never parses the flow's options.
+        self.FLOW = self.FLOW.replace("--max-reviews 2 ", "--max-reviews 2 --interview-auto recommended ")
+        self.seal = lambda: self.engine.seal(self.run_id, self.draft("decisions.json", {
+            "summary": "s", "decisions": ["Plan only."], "constraints": [], "open_questions": [],
+            "auto_decisions": []}))
+        self.assert_chains("completed")
+        self.assertEqual(self.engine.status(self.run_id)["config"]["interview_auto"], "recommended")
 
     def test_an_auto_accepted_flow_plan_chains(self):
         self.assert_chains("auto_accepted")

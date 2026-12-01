@@ -14,6 +14,8 @@ from .storage import read_json, writable, writable_text
 
 
 REVIEWER_KINDS = frozenset({"codex", "opencode", "claude", "devin"})
+#: The Plan interview modes, for plan.interview_auto and --interview-auto (a Plan setting, not shared).
+INTERVIEW_AUTO_MODES = ("ask", "recommended")
 REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds"})
 REVIEWER_REQUIRED = REVIEWER_FIELDS
 CONFIG_FILES = ("devflow.config.json", "devflow.config.local.json")

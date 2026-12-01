@@ -23,7 +23,7 @@ from ..common.sessions import approval_evidence
 from ..common import summary
 from ..common.storage import (atomic_json, check_json_size, checked_text, digest, file_lock, json_bytes, no_symlinks,
                               now, read_json, within, write_new, writable_text)
-from .config import FILENAME_DEFAULT, publish_name
+from .config import FILENAME_DEFAULT, interview_auto, publish_name
 from .review import validate_review
 from .transcript import capture_interview
 
@@ -260,9 +260,14 @@ class Engine(RunEngine):
             if state["status"] != "interview":
                 raise DevFlowError("Interview can be sealed exactly once, while status is interview.")
             decisions = read_json(self._draft(run_id, decisions_file))
-            expected = {"summary", "decisions", "constraints", "open_questions"}
+            # A recommended interview also records the questions the host decided itself.
+            keys = ["summary", "decisions", "constraints", "open_questions"]
+            mode = interview_auto(state["config"])
+            if mode == "recommended":
+                keys.append("auto_decisions")
+            expected = set(keys)
             if set(decisions) != expected or not isinstance(decisions["summary"], str):
-                raise DevFlowError("Decisions require summary, decisions, constraints, open_questions.")
+                raise DevFlowError(f"Decisions require {', '.join(keys)} (interview_auto is \"{mode}\").")
             for key in expected - {"summary"}:
                 if not isinstance(decisions[key], list) or any(not isinstance(x, str) for x in decisions[key]):
                     raise DevFlowError(f"decisions.{key} must be an array of strings.")

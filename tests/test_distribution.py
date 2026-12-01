@@ -107,11 +107,11 @@ class DistributionTests(unittest.TestCase):
     def test_static_validate_current_bundle(self):
         result = package.validate(self.clone())
         self.assertEqual(result["marketplace"], "devflow-marketplace")
-        self.assertEqual(result["plugins"], {"devflow": "0.15.0"})
+        self.assertEqual(result["plugins"], {"devflow": "0.16.0"})
 
     def test_release_versions_are_consistent(self):
         manifest = json.loads((ROOT / "plugins/devflow/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.15.0")
+        self.assertEqual(manifest["version"], "0.16.0")
         package = ROOT / "plugins/devflow/scripts/devflow_core"
         defining = []
         for source in sorted(package.rglob("*.py")):
@@ -283,6 +283,66 @@ class DistributionTests(unittest.TestCase):
             for sentence in sentences:
                 with self.subTest(reference=name, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
+
+    def test_the_interview_criteria_and_the_developer_policy_each_have_one_place(self):
+        # The criteria for the questions a recommended interview lets the host decide live
+        # only in the plan reviewer's instructions; the developer's policy is one paragraph
+        # of the Design balance section every reviewer and the host read.
+        plugin = ROOT / "plugins" / "devflow"
+        core = plugin / "scripts" / "devflow_core"
+        heading = r"(?m)^## Questions the host decided in the interview$"
+        self.assertEqual(len(re.findall(heading, (core / "plan" / "reviewer.md").read_text(encoding="utf-8"))), 1)
+        self.assertEqual(re.findall(heading, (core / "implement" / "reviewer.md").read_text(encoding="utf-8")), [])
+        rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
+        design = rules[rules.index("### Design balance"):rules.index("### Recommendations")]
+        paragraphs = [part for part in design.split("\n\n") if part.startswith("The developer's policy is")]
+        self.assertEqual(len(paragraphs), 1)
+        for name in ("`CLAUDE.md`", "`AGENTS.md`"):
+            self.assertIn(name, paragraphs[0])
+        self.assertNotIn("The developer's policy is", rules.replace(design, ""))
+        # Every review that starts a reviewer is preceded by the sharing check, one paragraph in each
+        # workflow on short lines (Devin's Read cuts long lines), which the review step points to.
+        heading = "**Sharing check before each review.**"
+        parts = ("skip it at the review limit, where `next_reviewer` is null",
+                 "also the retry after a failed round",
+                 "Read again, at that moment and in the run's workspace,",
+                 "do not rely on what you read earlier in this conversation",
+                 "without approval — no setting denies the read or asks for approval",
+                 "Otherwise, or when you cannot tell, do not call `review`: ask the human through the existing "
+                 "escalation, as a privacy decision.",
+                 "When the human does not approve sending them,",
+                 "do this check again; cancel only when the access stays blocked or unclear",
+                 "any part of what this review sends cites as a source of its material",
+                 "a finding's evidence or reasoning",
+                 "the human resolutions, prior reviews and their dispositions",
+                 "(`next_reviewer` in the status) may read those files",
+                 "or the human approved sending that file's material to that reviewer in a recorded answer of this run")
+        for name, step, state, pointer, files, restart in (
+                ("plan-workflow.md", "| `ready` |", "ready", "Do the sharing check below the table first.",
+                 "the request, the current plan, `decisions.json` (`auto_decisions`), the sealed interview",
+                 ("resolve the escalation with that recorded answer as the Human escalation section says",
+                  "then cancel the run and restart from shareable material",
+                  "when one already refuses sending that material to that reviewer")),
+                ("implement-workflow.md", "3. **ready_review**", "ready_review", "Do the sharing check below first.",
+                 "the current plan, the implementation summary, the human resolutions",
+                 ("resolve the escalation with the recorded answer and `--decision cancel` as step 5 says",
+                  "and start over from material the reviewer may read"))):
+            text = (plugin / "references" / name).read_text(encoding="utf-8")
+            with self.subTest(reference=name):
+                self.assertEqual(text.count(heading), 1)
+                block = text[text.index(heading):]
+                block = block[:block.index("\n\n")]
+                for part in (*parts, files, *restart):
+                    self.assertIn(part, block)
+                self.assertTrue(all(len(line) < 400 for line in block.splitlines()))
+                line = next(line for line in text.splitlines() if pointer in line)
+                self.assertTrue(line.startswith(step))
+                # Only a failed round that returns the ready state retries, through the check for
+                # the newly selected reviewer; a paused_error follows its own instructions.
+                self.assertIn(f"When `review` returns `{state}` with a non-null `last_error`, that round failed", line)
+                self.assertIn("do the sharing check below for the newly selected `next_reviewer` and call `review` again",
+                              line)
+                self.assertNotIn("call `review` again without waiting for the human", text)
 
     def test_the_rules_for_every_reviewer_define_what_to_report_and_severity(self):
         # The What to report section sits before Design balance in the one common
@@ -579,14 +639,14 @@ class DistributionTests(unittest.TestCase):
             # All paths were generated and checked in this test, not untrusted ZIP input.
             archive.extractall(extracted)
         release = extracted / "devflow"
-        self.assertEqual(package.validate(release)["version"], "0.15.0")
+        self.assertEqual(package.validate(release)["version"], "0.16.0")
         independent = self.base / "devflow-only"
         shutil.copytree(release / "plugins" / "devflow", independent)
         self.assertFalse((independent / "shared").exists())
         result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), "--version"],
             cwd=self.base, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.15.0", result.stdout)
+        self.assertIn("0.16.0", result.stdout)
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
                 result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), flow, "--help"],

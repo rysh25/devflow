@@ -507,6 +507,55 @@ class SharedSettingsTests(unittest.TestCase):
         # A run frozen by 0.14.0 has no value: it reads as ask.
         self.assertEqual(binary_changes_mode({}), "ask")
 
+    def test_interview_auto_is_a_plan_setting_read_as_ask_when_frozen_without_it(self):
+        from devflow_core.plan.config import interview_auto
+        key, local = "interview_auto", self.project / "devflow.config.local.json"
+        self.assertEqual(self.config("plan")[key], "ask")
+        # Each Plan layer overrides the earlier one, in the README's order (earliest first).
+        layers = [(self.path, ("plan",)), (self.path, ("hosts", "claude", "plan")),
+                  (local, ("plan",)), (local, ("hosts", "claude", "plan"))]
+        documents = {self.path: {"schema_version": 1}, local: {"schema_version": 1}}
+        values = []
+        for number, (path, names) in enumerate(layers):
+            holder = documents[path]
+            for name in names:
+                holder = holder.setdefault(name, {})
+            holder[key] = ("recommended", "ask")[number % 2]
+            values.append(holder[key])
+        for path, document in documents.items():
+            atomic_json(path, document)
+        for (path, names), value in reversed(list(zip(layers, values))):
+            self.assertEqual(self.config("plan")[key], value)
+            holder = documents[path]
+            for name in names:
+                holder = holder[name]
+            del holder[key]
+            atomic_json(path, documents[path])
+        self.assertEqual(self.config("plan")[key], "ask")
+        local.unlink()
+        # Another launch host's block never applies.
+        atomic_json(self.path, {"schema_version": 1, "hosts": {"codex": {"plan": {key: "recommended"}}}})
+        self.assertEqual(self.config("plan")[key], "ask")
+        self.assertEqual(self.config("plan", host="codex")[key], "recommended")
+        # Not a shared setting: the root and hosts.<host> refuse it, naming where it is.
+        for document, error in (({key: "ask"}, "Unknown devflow.config.json keys: interview_auto"),
+                                ({"hosts": {"claude": {key: "ask"}}},
+                                 "devflow.config.json: hosts.claude: unknown keys: interview_auto")):
+            with self.subTest(document=document):
+                atomic_json(self.path, {"schema_version": 1, **document})
+                with self.assertRaisesRegex(DevFlowError, error):
+                    self.config("plan")
+        for bad in ("auto", True, 1, None):
+            for document, position in (({"plan": {key: bad}}, "plan"),
+                                       ({"hosts": {"claude": {"plan": {key: bad}}}}, "hosts.claude.plan")):
+                with self.subTest(value=bad, position=position):
+                    atomic_json(self.path, {"schema_version": 1, **document})
+                    with self.assertRaisesRegex(DevFlowError,
+                                                f'devflow.config.json: {position}: interview_auto must be "ask" or "recommended"'):
+                        self.config("plan")
+        # A run frozen by 0.15.0 has no value: it reads as ask.
+        self.assertEqual(interview_auto({}), "ask")
+
     def test_the_removed_setting_names_its_place_and_its_replacement(self):
         local = self.project / "devflow.config.local.json"
         places = {"": {"auto_accept_at_review_limit": True},

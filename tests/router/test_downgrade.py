@@ -54,12 +54,13 @@ class DowngradeTests(RuntimeFixture):
         state['schema_version']=9
         del state['owner_host']
         # A simulated 0.7.3 run carries only the settings a 0.7.3 runner could
-        # freeze: the newer review_limit_auto keys go from both copies.
-        for key in ('review_limit_auto','review_limit_auto_extra_reviews','review_limit_auto_final'):
+        # freeze: the newer review_limit_auto and interview_auto keys go from both copies.
+        newer=('review_limit_auto','review_limit_auto_extra_reviews','review_limit_auto_final','interview_auto')
+        for key in newer:
             state['config'].pop(key,None)
         atomic_json(self.run_dir('plan',run)/'state.json',state)
         config=read_json(self.run_dir('plan',run)/'config.json')
-        for key in ('review_limit_auto','review_limit_auto_extra_reviews','review_limit_auto_final'):
+        for key in newer:
             config.pop(key,None)
         atomic_json(self.run_dir('plan',run)/'config.json',config)
         code,result=self.run_old('--run',run,'plan','doctor')

@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "grill_skill": "grilling",
+  "interview_auto": "ask",
   "max_reviews": 6,
   "review_limit_auto": "ask",
   "review_limit_auto_extra_reviews": 6,
