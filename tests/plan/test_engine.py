@@ -1253,6 +1253,52 @@ class EngineTests(PlanRunFixture):
         with self.assertRaisesRegex(DevFlowError, "Resolve initial human questions"):
             self.engine.seal(self.run_id, decisions)
 
+    def test_an_ask_interview_seals_only_the_four_keys(self):
+        self.start_interview()
+        self.assertEqual(self.engine.status(self.run_id)["config"]["interview_auto"], "ask")
+        decisions = self.draft("decisions.json", {"summary": "s", "decisions": [], "constraints": [],
+                                                  "open_questions": [], "auto_decisions": []})
+        with self.assertRaisesRegex(DevFlowError, 'open_questions \\(interview_auto is "ask"\\)'):
+            self.engine.seal(self.run_id, decisions)
+        self.assertEqual(self.seal()["status"], "planning")
+
+    def test_a_recommended_interview_seals_its_auto_decisions(self):
+        self.start_interview(request="/devflow:plan --interview-auto recommended -- 移行計画を作る。")
+        self.assertEqual(self.engine.status(self.run_id)["config"]["interview_auto"], "recommended")
+        base = {"summary": "s", "decisions": ["Plan only."], "constraints": [], "open_questions": []}
+        for value, error in ((base, 'auto_decisions \\(interview_auto is "recommended"\\)'),
+                             ({**base, "auto_decisions": [1]}, "decisions.auto_decisions must be an array of strings"),
+                             ({**base, "auto_decisions": "Q"}, "decisions.auto_decisions must be an array of strings")):
+            with self.subTest(value=value), self.assertRaisesRegex(DevFlowError, error):
+                self.engine.seal(self.run_id, self.draft("decisions.json", value))
+        item = "Q: Which file? A: docs/a.md. Source: README.md (Settings). Not B: the README names it."
+        sealed = self.engine.seal(self.run_id, self.draft("decisions.json", {**base, "auto_decisions": [item]}))
+        self.assertEqual(sealed["status"], "planning")
+        self.assertEqual(read_json(self.run / "decisions.json")["auto_decisions"], [item])
+        self.engine.plan(self.run_id, self.draft("plan.md", "# Plan\n"))
+        captured = {}
+        def reviewer(prepared, validate):
+            captured["packet"] = json.loads(prepared.packet.decode("utf-8"))
+            return adapter_result(review_value())
+        with patch(RUN_REVIEW, side_effect=reviewer):
+            self.engine.review(self.run_id)
+        self.assertEqual(captured["packet"]["decisions_and_constraints"]["auto_decisions"], [item])
+
+    def test_an_empty_auto_decisions_seals_a_recommended_interview(self):
+        self.start_interview(request="/devflow:plan --interview-auto recommended -- 移行計画を作る。")
+        decisions = self.draft("decisions.json", {"summary": "s", "decisions": [], "constraints": [],
+                                                  "open_questions": [], "auto_decisions": []})
+        self.assertEqual(self.engine.seal(self.run_id, decisions)["status"], "planning")
+
+    def test_a_run_frozen_without_interview_auto_seals_as_ask(self):
+        self.start_interview()
+        self.tamper("config.json", lambda config: config.pop("interview_auto"))  # as 0.15.0 froze it
+        state = read_json(self.run / "state.json")
+        del state["config"]["interview_auto"]
+        atomic_write_json(self.run / "state.json", state)
+        self.assertNotIn("interview_auto", self.engine.status(self.run_id)["config"])
+        self.assertEqual(self.seal()["status"], "planning")
+
     def test_maximum_one_hundred_is_rejected_before_run_creation(self):
         (self.project / "devflow.config.json").write_text('{"max_reviews":100}', encoding="utf-8")
         self.assertNotAccepted(self.hook(self.event(prompt="/devflow:plan A request")), "plan", "from 1 to 99")

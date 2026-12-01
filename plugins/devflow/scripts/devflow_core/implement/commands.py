@@ -29,7 +29,7 @@ def doctor(engine, args, run_id, session) -> dict:
         # start's pending start copies a Plan prompt, whose options are Plan's.
         if pending and pending["flow"] == workflow.name and pending["event"]["payload"].get("operation") == workflow.name:
             prompt = pending["event"]["payload"]["prompt"]
-            config = validate_config(apply_startup(config, parse_start(public_command(prompt, engine.host)[1])))
+            config = validate_config(apply_startup(config, parse_start(public_command(prompt, engine.host)[1], "implement")))
             source = "pending_start"
     # Resolved-settings diagnostics run before any reviewer CLI probe; a selected
     # run's frozen configuration keeps its own comparison path instead.

@@ -12,7 +12,7 @@ from ..common.hosts import executable_name, host_profile
 from ..common.errors import DevFlowError
 from .interview import INTERVIEW_NAME_PATTERN, inspect_interview_skill
 from ..common.review import check_limit_auto, validate_limit
-from ..common.settings import SettingsDocument, load_workflow_config, validate_reviewer_list, validate_reviewers
+from ..common.settings import INTERVIEW_AUTO_MODES, SettingsDocument, load_workflow_config, validate_reviewer_list, validate_reviewers
 
 
 # The published plan's name: a template whose only values are {run_id} and {ticket}.
@@ -26,6 +26,16 @@ TICKET_ID = re.compile(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]{0,31}-[0-9]{1,12}(?![A-Z
 _LONGEST = {"run_id": "00000000T000000Z-000000000000", "ticket": "A" + "0" * 31 + "-" + "0" * 12}
 _RESERVED = {".git", ".devflow", ".claude", ".codex", ".opencode", ".agents"}
 _WINDOWS = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+INTERVIEW_AUTO_KEY = "interview_auto"
+
+
+def interview_auto(config: dict) -> str:
+    """Whether the host asks every interview question (``ask``) or decides the ones that
+    meet the criteria itself (``recommended``); ``ask`` for a run frozen without it."""
+    mode = config.get(INTERVIEW_AUTO_KEY, "ask")
+    if type(mode) is not str or mode not in INTERVIEW_AUTO_MODES:
+        raise DevFlowError('interview_auto must be "ask" or "recommended"')
+    return mode
 
 
 def safe_name(part: str) -> bool:
@@ -61,7 +71,8 @@ def validate_stage(config: dict) -> dict:
 
 def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
     expected = {"schema_version", "grill_skill", "max_reviews", "max_packet_bytes", "reviewers", "publish",
-                "review_limit_auto", "review_limit_auto_extra_reviews", "review_limit_auto_final"}
+                "review_limit_auto", "review_limit_auto_extra_reviews", "review_limit_auto_final",
+                INTERVIEW_AUTO_KEY}
     if set(config) - expected:
         raise DevFlowError(f"Unknown configuration fields: {sorted(set(config) - expected)}")
     if type(config.get("schema_version")) is not int or config.get("schema_version") != 1:
@@ -70,6 +81,7 @@ def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
     skill = config.get("grill_skill")
     if not isinstance(skill, str) or not INTERVIEW_NAME_PATTERN.fullmatch(skill):
         raise DevFlowError("grill_skill must be an installed skill name, with no leading slash.")
+    interview_auto(config)
     count = validate_limit(config.get("max_reviews"))
     limit = config.get("max_packet_bytes")
     if type(limit) is not int or not 1024 <= limit <= 16 * 1024 * 1024:

@@ -92,6 +92,40 @@ class StartupTests(unittest.TestCase):
             apply_startup(config, parse_start('--max-reviews 2 --reviewer codex a high --reviewer claude b high '
                                               '--reviewer devin c high -- request'))
 
+    def test_interview_auto_option_is_parsed_in_any_order_and_overrides_the_setting(self):
+        for raw in ('--interview-auto recommended -- 依頼', '--interview-auto recommended --max-reviews 4 -- 依頼',
+                    '--reviewer codex m high --interview-auto recommended -- 依頼'):
+            with self.subTest(raw=raw):
+                parsed = parse_start(raw)
+                self.assertEqual((parsed.interview_auto, parsed.body), ('recommended', '依頼'))
+        self.assertIsNone(parse_start('--max-reviews 4 -- request').interview_auto)
+        config = self.config()
+        self.assertEqual(config['interview_auto'], 'ask')
+        result = apply_startup(config, parse_start('--interview-auto recommended -- request'))
+        self.assertEqual((result['interview_auto'], config['interview_auto']), ('recommended', 'ask'))
+        result = apply_startup({**config, 'interview_auto': 'recommended'}, parse_start('--interview-auto ask -- request'))
+        self.assertEqual(result['interview_auto'], 'ask')
+
+    def test_invalid_interview_auto_options_are_errors(self):
+        for raw in ('--interview-auto auto -- r', '--interview-auto -- r', '--interview-auto Recommended -- r',
+                    '--interview-auto ask --interview-auto ask -- r', '--interview recommended -- r'):
+            with self.subTest(raw=raw), self.assertRaises(DevFlowError):
+                parse_start(raw)
+
+    def test_interview_auto_is_a_plan_option(self):
+        # A flow command starts a Plan run, so its callers pass "plan"; Implement has no interview.
+        self.assertEqual(parse_start('--interview-auto ask -- r', 'plan').interview_auto, 'ask')
+        # Also with the value or the -- missing, a wrong value or the "=" form: the Plan-only error first.
+        for raw in ('--interview-auto recommended -- plan.md', '--interview-auto -- plan.md',
+                    '--interview-auto auto -- plan.md', '--interview-auto=ask -- plan.md',
+                    '--interview-auto recommended feature.md'):
+            with self.subTest(raw=raw), self.assertRaisesRegex(
+                    DevFlowError, 'applies only to /devflow:plan and /devflow:flow'):
+                parse_start(raw, 'implement')
+        with self.assertRaisesRegex(DevFlowError, 'expected one argument'):
+            parse_start('--interview-auto -- request', 'plan')
+        self.assertEqual(parse_start('--max-reviews 4 -- plan.md', 'implement').max_reviews, 4)
+
     def test_host_operation_detection_is_explicit_and_retains_tail(self):
         for host, prefix in (('claude', '/'), ('codex', '$')):
             for operation in ('plan', 'implement', 'status', 'resume', 'doctor'):

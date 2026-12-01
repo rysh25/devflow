@@ -194,7 +194,7 @@ def _start(project: Path, session: str, flow: str, argument: str, payload: dict,
     current = sessions.binding(project, record, all_stores)
     if current is not None and not current.terminal:
         raise DevFlowError("Finish or cancel this session's active workflow before starting another")
-    args = workflow.normalize_args(parse_start(argument).body, project)
+    args = workflow.normalize_args(parse_start(argument, flow).body, project)
     documents = read_project_settings(project, all_stores[flow].host, WORKFLOWS)
     if workflow.start_option is not None:
         # The launch hook confirms the selected settings from the documents it just
@@ -552,7 +552,8 @@ def handle_hook(payload: dict, plugin_root: Path, environ=None, *, host: str) ->
             if command == RESUME:
                 validate_run_id(argument.strip())
             elif _started_workflow(command):
-                WORKFLOWS[_started_workflow(command)].normalize_args(parse_start(argument).body, project)
+                started = _started_workflow(command)
+                WORKFLOWS[started].normalize_args(parse_start(argument, started).body, project)
                 event_bytes(make_event(payload, "prompt"))
             return _submit(project, session, command, argument, payload, all_stores, plugin_root)
         except (DevFlowError, OSError, ValueError) as exc:

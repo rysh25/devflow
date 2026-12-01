@@ -84,7 +84,7 @@ class ImplementWorkflow(Workflow):
             # options, so Implement uses the project settings only.
             config = validate_config(project_config)
         else:
-            startup = parse_start(public_command(payload["prompt"], payload["host"])[1])
+            startup = parse_start(public_command(payload["prompt"], payload["host"])[1], "implement")
             config = validate_config(apply_startup(project_config, startup))
         if plan.suffix.lower() not in {".md", ".markdown"}:
             raise DevFlowError("The input plan must be a UTF-8 Markdown file")

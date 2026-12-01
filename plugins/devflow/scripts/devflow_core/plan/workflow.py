@@ -15,6 +15,7 @@ from ..common.operations import flow_requested, public_command
 from ..common.startup import apply_startup, parse_start
 from ..common.workflow import Workflow
 from .commands import COMMANDS
+from .config import interview_auto
 
 STACKED_COMMAND = re.compile(r"(?:\A|\n)\s*/[A-Za-z][A-Za-z0-9_:-]*(?:\s|\Z)")
 
@@ -61,7 +62,7 @@ class PlanWorkflow(Workflow):
         host = payload["host"]
         if host == "codex" and (not isinstance(payload.get("turn_id"), str) or not payload["turn_id"]):
             raise UsageError("Codex Plan requires the actual start turn ID from its hook; do not guess")
-        startup = parse_start(public_command(prompt, host)[1])
+        startup = parse_start(public_command(prompt, host)[1], "plan")
         request = startup.body
         config = validate_config(apply_startup(project_config, startup))
         fields = {
@@ -125,6 +126,7 @@ class PlanWorkflow(Workflow):
                 "plan_hash": state["plan_hash"],
                 "current_plan": str(run_dir / state["current_plan"]) if state["current_plan"] else None,
                 "interview_skill": state["config"]["grill_skill"],
+                "interview_auto": interview_auto(state["config"]),
                 **self.flow_marker(RunStore(Path(state["project"]), self, host=state["owner_host"]), state)}
 
     def flow_marker(self, store, state: dict) -> dict:
