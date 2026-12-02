@@ -8,6 +8,9 @@
     {"id": "opencode", "kind": "opencode", "command": ["opencode"], "model": "opencode-go/deepseek-v4.1-flash",
      "effort": "high", "timeout_seconds": 3600}
   ],
+  "plan": {
+    "interview_auto": "recommended"
+  },
   "implement": {
     "review_limit_auto_extra_reviews": 3,
     "reviewers": [
