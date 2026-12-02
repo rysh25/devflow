@@ -54,9 +54,12 @@ Report a problem only when it is one of these, and show it with evidence:
 - A design balance problem, as the next section defines it.
 
 Do not report wording or style preferences, an alternative that is only as good
-as what is there, a concern without evidence that it can happen, or a problem
-that was there before the change under review (the plan, or the diff) when the
-change neither relies on it nor makes it worse.
+as what is there, a concern without evidence that it can happen (a problem that
+the sources of the usage context, defined in the Design balance section, rule
+out is one, such as an attack from outside on a tool that, by its usage context,
+takes nothing in from outside), or a problem that was there before the change
+under review (the plan, or the diff) when the change neither relies on it nor
+makes it worse.
 
 Check, from the plan or diff and the actual materials, whatever the change
 assumes that you can verify: that each API, hook and CLI feature it relies on
@@ -74,10 +77,18 @@ human judgment; do not ask a question merely to confirm a minor fix the
 evidence already justifies.
 
 Decide whether to report from the kind of problem and its evidence, never from
-its severity: report a real problem even when it is small. The severity
-follows the consequence for the result; whether the human must decide follows
-the authority boundary above, not this list. Give each finding the severity
-whose definition fits its consequence, and the highest one when several fit:
+its severity: report a real problem even when it is small. The severity follows
+the consequence for the result; whether the human must decide follows the
+authority boundary above, not this list. Judge the consequence under the usage
+context: a problem that only a special sequence of steps or an unusual input
+causes, which normal use under the usage context does not produce, is at most
+medium however large its consequence, unless its consequence is the one critical
+describes. When the usage context lowers a severity, name its source in the
+finding's evidence in the form the usage context paragraph of the Design balance
+section gives (a path with a heading or line, or the line of the plan's usage
+context section); an unknown aspect lowers nothing. Give each finding the
+severity whose definition fits its consequence, and the highest one when several
+fit:
 
 - critical: could lose or expose data, break security or privacy, or cause harm
   that is hard to undo; in an implementation review DevFlow then asks the
@@ -86,7 +97,8 @@ whose definition fits its consequence, and the highest one when several fit:
   cannot be used as intended or a main decision would be wrong.
 - medium: wrong behavior, or a broken requirement, test, check or document that
   leads to wrong behavior or a wrong decision, when it is not high or critical,
-  such as one in a less common case or one that affects only a secondary result.
+  such as one in a less common case, one that normal use under the usage context
+  does not reach, or one that affects only a secondary result.
 - low: a real problem that, left unfixed, leads to no wrong behavior and no
   wrong decision.
 
@@ -190,6 +202,40 @@ secret files, personal rules files (such as `CLAUDE.local.md` or
 files a setting bars reviewers from reading or makes them ask approval to read
 (reviewers run non-interactively), and files whose sharing is unclear do not.
 
+The usage context is how the project's result is used, in five aspects: the
+people (who uses it, how many, and whether they are trusted); where it runs (a
+local machine, a server, or the environments and operating systems it is
+distributed to); what crosses its boundary (what goes out to other systems or
+people, and what comes in from outside); the data it handles (personal
+information, secrets, and what cannot be recovered once lost); and its scale
+(amounts, frequency, and what runs at the same time — the scale that Too
+wasteful refers to). Read it from the sources of the developer's policy, under
+the same file rules, and from what the project's documents, such as the README
+and the docs, state about it; in planning, apply those file rules both to the
+reviewers of the Plan run and to the reviewers the project configures for
+Implement, because the plan carries the usage context to both. In planning, the
+request and the recorded human decisions take precedence; in an implementation,
+the usage context the frozen plan states takes precedence, and without one it is
+what the policy sources of the workspace state. When the code or the
+configuration shows a wider use than any of these states (for example, the code
+accepts connections from outside), judge severity and what to report with the
+wider one; in an implementation, a change under review that widens the use
+beyond what the frozen plan and the recorded human decisions allow is also a
+departure from the plan, while a wider use that was there before the change
+follows the rule for problems that were there before the change. An aspect that
+no source states is unknown: judge it as you would without a usage context, and
+never assume a default for it. A plan written in a DevFlow Plan run states the
+usage context in a section of its own, one line for each aspect, each with what
+holds and its source — a project-relative path with a heading or, for code or
+configuration without headings, a line; the part of the request; or the question
+and answer of a human decision of the run — or the word unknown; what the
+request or a human decision settles is written out in the plan, so that an
+implementation review can point to it. When the sources leave unknown an aspect
+that bears on the request, the host asks the human in the interview. The checks
+a review asks for, such as cross-platform behavior, security, privacy and
+failure recovery, apply as far as the usage context reaches; check an aspect it
+leaves unknown as before.
+
 ### Recommendations
 
 For every finding in this review, whatever its category, make the
@@ -210,3 +256,25 @@ proposal to the range the fix needs. When the fix needs a human decision,
 state the point at issue and, when there are concrete choices, the options
 the human can actually choose;
 until the human answers, the current decision stands.
+
+A correct finding that does not fit the usage context (Design balance section)
+may be rejected by the host when it is not critical, does not require the human,
+leaves no requirement of the request, the frozen plan or a recorded human
+decision unmet (changing one goes to the human through the existing steps), and
+either the facts that the sources of the usage context state rule out the way
+the problem happens, or, under the usage context, even the smallest fix costs
+more than the harm it prevents; for either reason, the `reason` names the source
+(a project-relative path with a heading or line, or the plan's usage context
+section), and then says how its facts rule the problem out, or compares the
+smallest fix's cost with the harm it prevents under the usage context. A
+critical finding is never rejected for this reason; it is handled as its
+severity definition and the recorded human decisions say. A finding that
+requires the human is decided after the human answers, through the question
+DevFlow opens. A reviewer checking prior findings also checks such a reason for
+the kind it gives: for either kind, that the named source states those facts and
+the aspect is known; for a reason that the facts rule the problem out, that they
+do; for a cost reason, that no smaller fix prevents the harm and the comparison
+holds. When the reason given does not hold and the problem still meets What to
+report in the current plan or snapshot, it reports the finding again with that
+evidence; otherwise it does not repeat the finding, and its `summary` names each
+such rejection it checked and what it checked it against.

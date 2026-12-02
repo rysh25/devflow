@@ -1,2 +1,2 @@
 """DevFlow: planning and implementation workflows with bounded independent reviews."""
-__version__ = "0.16.1"
+__version__ = "0.17.0"
