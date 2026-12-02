@@ -291,6 +291,18 @@ class PlanRunFixture(unittest.TestCase):
         return self.engine.apply(self.run_id, plan, reflection, expected_hash or state["plan_hash"])
 
 
+
+#: The keys of a Plan run's result at an ``ask`` review limit question, in DevFlow 0.16.0's order:
+#: the stored state's keys (sorted), then the status details. 0.16.1 adds nothing to it.
+PLAN_ASK_KEYS = ["config", "created_at", "current_plan", "escalation", "final_plan_reviewed", "finished_at", "flow",
+                 "inflight", "last_error", "last_review", "owner_host", "owner_session", "passes", "plan_hash",
+                 "plan_version", "project", "publication", "resolved_escalations", "review_count", "review_limit",
+                 "run_id", "schema_version", "state_revision", "status", "updated_at", "run_dir", "draft_dir",
+                 "remaining_reviews", "next_reviewer", "bash_timeout_ms", "human_events", "excluded_human_events",
+                 "prefilled_questions", "events_error", "limit_auto_decisions", "limit_auto_decisions_error",
+                 "review_summary", "review_summary_markdown", "review_summary_error", "review", "reviews",
+                 "continues_to_implement"]
+
 class EngineTests(PlanRunFixture):
     def test_a_rewound_transcript_stops_the_seal_without_saving(self):
         self.start_interview()
@@ -2565,6 +2577,119 @@ class EngineTests(PlanRunFixture):
                 for decision in ("continue", "accept"):
                     self.assertRefusedUnchanged(lambda: self.limit_auto(decision), 'review_limit_auto is "ask"')
                 self.assertEqual(self.at_limit("accept")["status"], "accepted")
+
+    # next_step: what the host does next at the review limit, first in the result.
+
+    def assertSameQuestion(self, asked):
+        """The review limit question is the one every setting asks (its ID differs per question)."""
+        status = self.engine.status(self.run_id)
+        reviewers = [reviewer["id"] for reviewer in status["config"]["reviewers"]]
+        used, limit = status["review_count"], status["review_limit"]
+        order = ", ".join(reviewers[(used + index) % len(reviewers)] for index in range(len(reviewers)))
+        self.assertEqual(asked["escalation"]["detail"]["kind"], "review_budget")
+        self.assertEqual(sorted(asked["escalation"]), ["boundary", "detail", "host", "id", "questions", "reason",
+                                                       "return_status", "session_id"])
+        self.assertEqual(asked["escalation"]["questions"], [limit_question(
+            asked["plan_hash"], used=used, limit=limit, approved="none", grant=len(reviewers),
+            new_limit=limit + len(reviewers), order=order)])
+
+    def test_ask_has_no_next_step_and_keeps_its_key_order(self):
+        self.limit_config("ask")
+        asked = self.limit_to_question()
+        self.assertSameQuestion(asked)
+        # Every key, in the order 0.16.0 returned them (checked against 87f5b31).
+        for result in (asked, self.engine.status(self.run_id)):
+            self.assertEqual(list(result), PLAN_ASK_KEYS)
+        for args, expected in ((("--run", self.run_id, "plan", "status"), PLAN_ASK_KEYS + ["plugin", "version"]),
+                               (("--run", self.run_id, "status"),
+                                ["flow"] + [key for key in PLAN_ASK_KEYS if key != "flow"] + ["plugin", "version"])):
+            code, shown = self.runner("--session", self.session, *args)
+            self.assertEqual(code, 0)
+            self.assertEqual(list(shown), expected)
+
+    def test_continue_and_continue_accept_put_the_next_step_first(self):
+        for mode, final in (("continue", None), ("continue_accept", "accept")):
+            with self.subTest(mode=mode):
+                self.limit_config(mode, final=final)
+                asked = self.limit_to_question()
+                self.assertSameQuestion(asked)
+                for result in (asked, self.engine.status(self.run_id)):
+                    self.assertEqual(next(iter(result)), "next_step")
+                    text = result["next_step"]
+                    for part in (f'review_limit_auto is "{mode}"', f'review_limit_auto_final is "{final or "ask"}"',
+                                 "both are fields of config in status, not top-level fields",
+                                 "Call `plan limit-auto` only when all of these hold",
+                                 "goes against a human decision", "references/plan-workflow.md", "step 4", "step 3"):
+                        self.assertIn(part, text)
+                # The CLI shows it first in both forms; the top-level form puts flow after it.
+                for args in (("--run", self.run_id, "plan", "status"), ("--run", self.run_id, "status")):
+                    code, shown = self.runner("--session", self.session, *args)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(list(shown)[:2], ["next_step", "flow"] if args[-1] == "status" and len(args) == 3
+                                     else ["next_step", "config"])
+                # A report while the question waits shows it, and report.json never holds it.
+                report = self.engine.report(self.run_id)
+                self.assertEqual(next(iter(report)), "next_step")
+                self.assertNotIn("next_step", read_json(self.run / "report.json"))
+                # Once the question is answered automatically, it is gone.
+                self.assertNotIn("next_step", self.limit_auto("continue"))
+                self.engine.cancel(self.run_id)
+
+    def test_a_run_frozen_without_the_final_setting_is_not_sent_to_read_it(self):
+        self.limit_config("continue")
+        self.limit_to_question()
+        for name in ("config.json", "state.json"):
+            document = read_json(self.run / name)
+            frozen = document if name == "config.json" else document["config"]
+            frozen.pop("review_limit_auto_final")
+            if name == "state.json":
+                document["artifacts"]["config.json"] = digest(json_bytes(read_json(self.run / "config.json")))
+            atomic_write_json(self.run / name, document)
+        text = self.engine.status(self.run_id)["next_step"]
+        self.assertIn('review_limit_auto_final is "ask"', text)
+        self.assertIn("this run's config has no review_limit_auto_final, which reads as ask", text)
+
+    def test_no_next_step_where_the_review_limit_steps_stop_or_ask(self):
+        self.limit_config("continue_accept", final="accept")
+        self.limit_to_question()
+        # Step 0: an answer recorded after the question.
+        self.record(self.question("An answer to another question.", tool_use_id="another-question"))
+        status = self.engine.status(self.run_id)
+        self.assertTrue(status["human_events"])
+        self.assertNotIn("next_step", status)
+        self.engine.cancel(self.run_id)
+        # Unreadable human event records.
+        self.limit_to_question()
+        event = self.run / "events" / f"{read_json(self.run / 'state.json')['event_ids'][0]}.json"
+        kept = event.read_bytes()
+        event.write_text("{}", encoding="utf-8")
+        status = self.engine.status(self.run_id)
+        self.assertEqual((status["status"], status["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
+        self.assertIn("Invalid human event record", status["events_error"])
+        self.assertNotIn("next_step", status)
+        event.write_bytes(kept)
+        # A summary that cannot be built still has the next step (no recommendation is step 4).
+        with patch.object(engine_module, "summary_source", side_effect=DevFlowError("damaged")):
+            status = self.engine.status(self.run_id)
+        self.assertIn("damaged", status["review_summary_error"])
+        self.assertEqual(status["escalation"]["detail"]["kind"], "review_budget")
+        self.assertEqual(next(iter(status)), "next_step")
+        self.engine.cancel(self.run_id)
+
+    def test_no_next_step_when_an_earlier_automatic_decision_does_not_verify(self):
+        # Step 1, with a question pending: the earlier continue's record is changed.
+        self.limit_config("continue_accept", final="accept")
+        asked = self.limit_to_question()
+        self.limit_auto("continue")
+        self.handled()
+        self.handled()
+        self.assertEqual(next(iter(self.ask_at_limit())), "next_step")
+        self.tamper(f"limit-auto/{asked['escalation']['id']}-continue.json",
+                    lambda record: record.update(source="human"))
+        status = self.engine.status(self.run_id)
+        self.assertEqual((status["status"], status["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
+        self.assertIn("cannot be verified", status["limit_auto_decisions_error"])
+        self.assertNotIn("next_step", status)
 
     def test_continue_adds_one_round_without_a_review_or_a_human_answer(self):
         self.limit_config("continue")

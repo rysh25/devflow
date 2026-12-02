@@ -1,13 +1,16 @@
 """review_limit_auto: an Implement run applies the host's recommendation at the review limit (limit-auto)."""
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
+import io
 import json
 import os
 import shutil
 import subprocess
 import unittest
 
+from devflow_core import cli
 from devflow_core.common import git as git_module
 from devflow_core.common import runs as runs_module
 from devflow_core.common.errors import DevFlowError, ProcessCleanupError
@@ -19,6 +22,19 @@ from devflow_core.implement.config import load_config, validate_config
 from devflow_core.implement.engine import Engine
 from devflow_core.workflows import WORKFLOWS
 from tests.implement.test_engine import EngineFixture
+
+
+#: The keys of an Implement run's result at an ``ask`` review limit question, in DevFlow 0.16.0's
+#: order: the stored state's keys (sorted), then the status details. 0.16.1 adds nothing to it.
+IMPLEMENT_ASK_KEYS = ["approvals", "attempts", "baseline_id", "binary_attestation", "candidate", "check_attempts",
+                      "check_dispatch_count", "check_history", "checkpoint_count", "config", "created_at", "escalation",
+                      "escalations", "finished_at", "flow", "inflight", "last_error", "owner_host", "owner_session",
+                      "plan_source", "project", "reflections", "report_path", "resolutions", "resume_status",
+                      "review_limit", "revision", "run_id", "schema_version", "source_digest", "state_revision",
+                      "status", "updated_at", "validation", "workspace", "run_dir", "draft_dir", "review_count",
+                      "remaining_reviews", "next_reviewer", "bash_timeout_ms", "human_events", "excluded_human_events",
+                      "prefilled_questions", "events_error", "limit_auto_decisions", "limit_auto_decisions_error",
+                      "review_summary", "review_summary_markdown", "review_summary_error", "reviews"]
 
 
 class ConfigLayeringTests(EngineFixture):
@@ -113,18 +129,40 @@ class LimitAutoTests(EngineFixture):
         self.config.pop("review_limit_auto")
         self.write_config()
         self.to_limit()
-        self.question()
+        asked = self.question()
+        # No next step with ask: every key, in the order 0.16.0 returned them (checked against 87f5b31).
+        for result in (asked, self.engine.status(self.run_id)):
+            self.assertEqual(list(result), IMPLEMENT_ASK_KEYS)
+        for args, expected in ((("--run", self.run_id, "implement", "status"), IMPLEMENT_ASK_KEYS + ["plugin", "version"]),
+                               (("--run", self.run_id, "status"),
+                                ["flow"] + [key for key in IMPLEMENT_ASK_KEYS if key != "flow"] + ["plugin", "version"])):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = cli.main(["--host", "claude", "--project", str(self.project), "--session", self.session, *args])
+            self.assertEqual(code, 0)
+            self.assertEqual(list(json.loads(out.getvalue())), expected)
         for decision in ("continue", "accept"):
             self.assertRefusedUnchanged(lambda: self.limit_auto(decision), 'review_limit_auto is "ask"')
         self.assertEqual(self.at_limit("stop")["status"], "exhausted")
+
+    def assertNextStep(self, result, mode, final):
+        self.assertEqual(next(iter(result)), "next_step")
+        for part in (f'review_limit_auto is "{mode}"', f'review_limit_auto_final is "{final}"',
+                     "both are fields of config in status, not top-level fields",
+                     "Call `implement limit-auto` only when all of these hold", "references/implement-workflow.md",
+                     "step 4", "step 3"):
+            self.assertIn(part, result["next_step"])
 
     def test_continue_returns_to_ready_review_without_a_human_answer(self):
         self.config["review_limit_auto"] = "continue"
         self.write_config()
         self.to_limit()
         asked = self.question()
+        for shown in (asked, self.engine.status(self.run_id)):
+            self.assertNextStep(shown, "continue", "ask")
         calls = self.reviewer.call_count
         result = self.limit_auto("continue", "Recommendation: continue.")
+        self.assertNotIn("next_step", result)
         self.assertEqual(self.reviewer.call_count, calls)  # no review starts
         self.assertEqual((result["status"], result["review_limit"]), ("ready_review", 4))
         self.assertEqual(result["resolutions"], [])
@@ -151,7 +189,7 @@ class LimitAutoTests(EngineFixture):
         self.source.write_text("VALUE = 7\n", encoding="utf-8")
         self.checkpoint()
         self.assertEqual(self.engine.check(self.run_id, self.session)["status"], "ready_review")
-        self.question()
+        self.assertNextStep(self.question(), "continue_accept", "ask")
         result = self.limit_auto("accept")
         self.assertEqual(result["status"], "auto_accepted")
         self.assertEqual(self.records(), ["limit-auto/E001-accept.json"])
@@ -171,6 +209,45 @@ class LimitAutoTests(EngineFixture):
                       result["review_summary_markdown"])
         with self.assertRaises(DevFlowError):
             self.review()
+
+    def test_no_next_step_where_the_review_limit_steps_stop_or_ask(self):
+        self.to_limit()
+        self.question()
+        # A summary that cannot be built still has the next step (no recommendation is step 4).
+        with patch("devflow_core.implement.engine.summary_source", side_effect=DevFlowError("damaged record")):
+            status = self.engine.status(self.run_id)
+        self.assertIn("damaged record", status["review_summary_error"])
+        self.assertNextStep(status, "continue_accept", "ask")
+        # Unreadable human event records.
+        event = self.run / "events" / f"{self.state()['event_ids'][0]}.json"
+        kept = event.read_bytes()
+        event.write_text("{}", encoding="utf-8")
+        status = self.engine.status(self.run_id)
+        self.assertEqual((status["status"], status["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
+        self.assertIn("Invalid human event record", status["events_error"])
+        self.assertNotIn("next_step", status)
+        event.write_bytes(kept)
+        # Step 0: an answer recorded after the question.
+        self.answer("Continue with two more reviews.")
+        status = self.engine.status(self.run_id)
+        self.assertTrue(status["human_events"])
+        self.assertNotIn("next_step", status)
+
+    def test_no_next_step_when_an_earlier_automatic_decision_does_not_verify(self):
+        # Step 1, with a question pending: the earlier continue's record is changed.
+        self.to_limit()
+        self.question()
+        self.limit_auto("continue", "Recommendation: continue.")
+        for _ in range(2):
+            self.review()
+            self.reflect()
+            self.ready()
+        self.assertNextStep(self.question(), "continue_accept", "ask")
+        self.tamper("limit-auto/E001-continue.json", lambda record: record.update(source="human"))
+        status = self.engine.status(self.run_id)
+        self.assertEqual((status["status"], status["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
+        self.assertIn("cannot be verified", status["limit_auto_decisions_error"])
+        self.assertNotIn("next_step", status)
 
     def test_stop_and_cancel_are_never_automatic(self):
         self.to_limit()

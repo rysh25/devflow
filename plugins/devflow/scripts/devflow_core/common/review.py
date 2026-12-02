@@ -87,6 +87,42 @@ def limit_auto_final(config: dict) -> str:
     return config.get(LIMIT_AUTO_FINAL_KEY, "ask")
 
 
+#: ``status``'s ``next_step`` while the review limit question waits and the run's frozen
+#: review_limit_auto may answer it (not ``ask``); the human question itself is unchanged.
+LIMIT_AUTO_NEXT_STEP = (
+    'This run\'s review_limit_auto is "{mode}" and review_limit_auto_final is "{final}" ({final_source}). '
+    "The review limit steps 0-4 of references/{flow}-workflow.md decide this question before anything is asked. "
+    "As step 1 says, show review_summary_markdown and your recommendation (when review_summary_error is set "
+    "instead, say so and give no recommendation). Call `{flow} limit-auto` only when all of these hold: you have "
+    "a recommendation; this setting applies it; and neither that recommendation nor the decision limit-auto will "
+    "actually apply (with review_limit_auto_final accept, a continue may end the run accepted once the automatic "
+    "extra reviews are used up) goes against a human decision recorded in this run (step 2). Otherwise (no "
+    "recommendation, a stop recommendation, a recommendation this setting does not apply, or a conflict with a "
+    "human decision) ask the review limit question as step 4 says; when limit-auto refuses or its result is "
+    "unknown, follow step 3.")
+#: Where ``LIMIT_AUTO_NEXT_STEP`` says the two settings are, with and without a frozen final setting.
+LIMIT_AUTO_SOURCES = ("both are fields of config in status, not top-level fields",
+                      "review_limit_auto is a field of config in status, not a top-level field; this run's config "
+                      "has no review_limit_auto_final, which reads as ask")
+
+
+def limit_auto_next_step(flow: str, state: dict, status: dict) -> str | None:
+    """``status``'s ``next_step`` while the review limit question waits for a run whose frozen
+    review_limit_auto is not ``ask``, or None. It is left out when the review limit steps stop
+    or ask without ``limit-auto`` anyway: an answer is recorded after the question (step 0),
+    or the human event or automatic decision records cannot be read (step 1)."""
+    escalation = state.get("escalation") or {}
+    if state["status"] != "awaiting_human" or (escalation.get("detail") or {}).get("kind") != REVIEW_BUDGET:
+        return None
+    config = state["config"]
+    if (config[LIMIT_AUTO_KEY] == "ask" or status.get("human_events")
+            or status.get("events_error") is not None or status.get("limit_auto_decisions_error") is not None):
+        return None
+    return LIMIT_AUTO_NEXT_STEP.format(mode=config[LIMIT_AUTO_KEY], final=limit_auto_final(config),
+                                       final_source=LIMIT_AUTO_SOURCES[LIMIT_AUTO_FINAL_KEY not in config],
+                                       flow=flow)
+
+
 def limit_auto_allows(config: dict, decision: str) -> bool:
     """Whether the frozen setting lets ``limit-auto`` apply this decision."""
     mode = config[LIMIT_AUTO_KEY]

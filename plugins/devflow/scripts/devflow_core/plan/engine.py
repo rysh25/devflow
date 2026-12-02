@@ -810,6 +810,8 @@ class Engine(RunEngine):
         self._verify(state)
         value = self.status(run_id)
         value.pop("review_summary_markdown", None)
+        # Shown, never written: the next step is for the host reading this result.
+        next_step = value.pop("next_step", None)
         try:
             data = summary.build(summary_source(self.store, state), now())
             value.update(review_summary=data, review_summary_error=None)
@@ -861,4 +863,4 @@ class Engine(RunEngine):
         if data is not None:
             # Shown, never written: the Markdown is rendered from the data each time.
             value.update(review_summary=data, review_summary_markdown=summary.render(data))
-        return value
+        return value if next_step is None else {"next_step": next_step, **value}

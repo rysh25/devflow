@@ -23,6 +23,7 @@ from devflow_core.common.runs import SCHEMA_VERSION, RunStore, make_event
 from devflow_core.common.storage import atomic_json, read_json, write_new
 from devflow_core.workflows import WORKFLOWS
 from devflow_core.common.settings import read_project_settings
+from tests.implement.test_engine import ACTIVITY
 from tests.plan.test_engine import RUN_REVIEW, PlanRunFixture, review_value
 from tests.start_checks import skip_reviewer_checks
 
@@ -1597,6 +1598,12 @@ class ChainedStartTests(PlanRunFixture):
         started = self.start_chained()
         self.assertEqual((started["flow"], started["status"]), ("implement", "implementing"))
         self.assertNotIn("already_started", started)
+        # The host keeps going in the same turn: the result says so first.
+        self.assertEqual(next(iter(started)), "next_step")
+        self.assertEqual(started["next_step"], runtime.CHAINED_NEXT_STEP.format(run_id=started["run_id"]))
+        for part in (f"Implement run {started['run_id']} continues now", "references/implement-workflow.md",
+                     "Ending your turn stops the flow", "paused_error"):
+            self.assertIn(part, started["next_step"])
         run = Path(started["run_dir"])
         publication = plan["publication"]
         self.assertEqual(read_json(run / "request.json")["intent"], {
@@ -1842,6 +1849,64 @@ class ChainedStartTests(PlanRunFixture):
         with target, self.assertRaisesRegex(OSError, "simulated stop"):
             self.start_chained()
 
+    def test_a_rejoined_run_waiting_at_its_review_limit_keeps_both_next_steps(self):
+        # The chained Implement run reaches its own review limit question (continue_accept) for real.
+        atomic_json(self.project / "devflow.config.json", {"schema_version": 1, "plan": {}, "implement": {
+            "snapshot": {"mode": "files"}, "max_reviews": 2, "review_limit_auto": "continue_accept",
+            "checks": [{"id": "verify", "argv": [sys.executable, "-c", "pass"], "timeout_seconds": 10,
+                        "required": True}]}})
+        self.ended()
+        started = self.start_chained()
+        created, draft = started["run_id"], Path(started["draft_dir"])
+        engine = WORKFLOWS["implement"].engine(self.project, host="claude")
+
+        def respond(prepared, validate):
+            snapshot = json.loads(prepared.packet)["snapshot_id"]
+            finding = {"id": "F1", "severity": "medium", "category": "correctness", "file": "module.py",
+                       "line_start": 1, "line_end": 1, "evidence": "VALUE needs a regression correction.",
+                       "recommendation": "Correct VALUE.", "requires_human": False}
+            return {"review": validate({"schema_version": 1, "snapshot_id": snapshot, "verdict": "changes_required",
+                                        "summary": "Offline test review.", "findings": [finding], "questions": []}),
+                    "activity": dict(ACTIVITY)}
+
+        def ready(value):
+            (self.project / "module.py").write_text(f"VALUE = {value}\n", encoding="utf-8")
+            (draft / "summary.md").write_text("Implemented VALUE.\n", encoding="utf-8")
+            self.assertEqual(engine.checkpoint(created, self.session, draft / "summary.md")["status"], "ready_check")
+            self.assertEqual(engine.check(created, self.session)["status"], "ready_review")
+
+        available = {"available": True, "offline_probe": True}
+        with patch("devflow_core.implement.engine.preflight", return_value=available), \
+                patch("devflow_core.implement.engine.run_review", side_effect=respond):
+            ready(1)
+            for number in (1, 2):
+                reviewed = engine.review(created, self.session)
+                self.assertEqual(reviewed["status"], "needs_revision", reviewed.get("last_error"))
+                atomic_json(draft / "decisions.json", {"review_number": number, "summary": "Handled.", "decisions": [
+                    {"finding_id": "F1", "action": "accept", "reason": "Confirmed by reading the code."}]})
+                engine.reflect(created, self.session, draft / "decisions.json")
+                ready(number + 1)
+            asked = engine.review(created, self.session)
+        self.assertEqual((asked["status"], asked["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
+        limit_step = engine.status(created)["next_step"]
+        self.assertIn('review_limit_auto is "continue_accept"', limit_step)
+        again = self.start_chained()
+        self.assertEqual((again["run_id"], again["already_started"], again["status"]),
+                         (created, True, "awaiting_human"))
+        self.assertEqual(next(iter(again)), "next_step")
+        self.assertEqual(again["next_step"], runtime.CHAINED_NEXT_STEP.format(run_id=created) + " " + limit_step)
+        engine.cancel(created, self.session, "test")
+
+    def test_a_manual_start_has_no_next_step(self):
+        self.ended()
+        self.hook(self.event(prompt="/devflow:implement docs/plans/manual.md"))
+        manual = self.project / "docs" / "plans" / "manual.md"
+        manual.parent.mkdir(parents=True, exist_ok=True)
+        manual.write_text("# Manual\n", encoding="utf-8")
+        started = runtime.runner_start(self.project, self.session, "implement", str(manual), host="claude")
+        self.assertNotIn("next_step", started)
+        WORKFLOWS["implement"].engine(self.project, host="claude").cancel(started["run_id"], self.session, "test")
+
     def test_calling_again_returns_the_chained_run(self):
         if not shutil.which("git"):
             self.skipTest("Git is not installed")
@@ -1871,6 +1936,8 @@ class ChainedStartTests(PlanRunFixture):
                     again = self.start_chained()
                 self.assertEqual(self.implement_runs(), runs)
                 self.assertEqual((again["run_id"], again["already_started"]), (created, True))
+                self.assertEqual(next(iter(again)), "next_step")
+                self.assertEqual(again["next_step"], runtime.CHAINED_NEXT_STEP.format(run_id=created))
                 self.assertEqual(sorted(again["existing_changes"]["paths"]),
                                  sorted([publication["path"], publication["approval_path"]]))
                 if first:

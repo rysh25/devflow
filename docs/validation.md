@@ -1,4 +1,4 @@
-# DevFlow 0.16.0 の検証範囲
+# DevFlow 0.16.1 の検証範囲
 
 ## 再実行方法
 
@@ -2843,3 +2843,162 @@ R2・R3・R4・R5 と A の run は、確かめる場面が済んだところ（
 写した認証のファイル（`auth.json`、`credentials.toml`）を消しました。Devin は検証用のデータ
 ディレクトリだけを使ったので、利用者の `devin plugins list` は変わっていません。Claude Code の
 セッションの記録と、検証用フォルダーの信頼の記録は残しています。
+
+## 0.16.1 の検証（2026-12-02）
+
+0.16.1 は、レビューの上限でホストが `limit-auto` を呼ばずに人間に聞いてしまうことと、`/devflow:flow` で
+Implement の開始に成功した直後にホストが手番を終えて止まることを防ぎます。runner は、`review_budget` の
+問いが開いていて（`awaiting_human`）、run に固定した `review_limit_auto` が `"ask"` でないときに、run の状態の
+返事の先頭に `next_step` を置きます。中身は、設定の値と、手引きの手順 0〜4 で決めることです。要約とおすすめを
+見せ、`limit-auto` を呼ぶのは、おすすめがあり、設定がそれを適用し、人間の決定と食い違わないときだけです。
+そうでなければ手順 4 で人間に聞きます。問いの後に人間の答えの候補が記録されたとき（`human_events`）と、
+`events_error`・`limit_auto_decisions_error` があるときは出しません。要約を作れないとき
+（`review_summary_error`）は出しますが、そのときはおすすめがないので、ホストは手順 4 で人間に聞きます。つなぎ開始の成功の返事にも、同じ手番で Implement を続ける `next_step`
+を置きます。両方の手引きの `awaiting_human` の行と、Plan の手引きの Flow の節も直しました。Implement の手引きの項目 5 は長くなったので、一部のホストが長い行の後ろを切らないよう、続きの行に分けました（中身は同じ。実機の 2 回はどちらも分ける前の手引きで行い、Devin の 2 回目の読み取りでは、この行の後ろ 489 字が切れていました）。また、両方の手引きの `awaiting_human` の手順と上限の手順 1 は、要約が作れない（`review_summary_error`）ときもおすすめを書くと読めました。推奨の基準の 1 は前から、`review_summary_error` や `events_error` のとき、人間の決定と食い違うときにはおすすめを出さないと決めています。そこで、これらの文を「基準が控えるとき以外はおすすめを書く」に直しました（実装のレビュー 4・5 の指摘 DF-12・DF-16。実機の 2 回はこの直しの前です）。Implement の手引きの上限の問いの段落の「設定が `limit-auto` で適用しない限り聞く」も、項目 5 の最初の文と同じく「上限の手順が人間に送るときだけ聞く（`limit_auto_decisions_error` のときは聞かない）」に直しました（DF-18）。人間に聞く問いの
+文と選択肢、記録の形は変えていません。
+
+自動テスト（1330 件、skip 2 件）と配布物の検査
+（`python tools/package.py --validate-only`）を通しました。プランは DevFlow の `/devflow:flow` の Plan の run
+`20261201T210253Z-09a3f84ef844`、実装はつないだ Implement の run `20261201T224152Z-f809cb238753` で行いました。
+
+`"ask"` の上限の返事のキーの組と順番（Plan と Implement のエンジンの `review`・`status`、ワークフローの
+`--run RUN_ID plan|implement status`、トップレベルの `--run RUN_ID status`）は、試験の中に書いた期待値と
+比べています。その期待値は、0.16.0（`87f5b31`）のコードに同じ試験を当てて通ることを確かめました。
+
+### 実機の確かめ
+
+Linux / WSL2 で、devflow の外のスクラッチのディレクトリ（所有者だけが使える）に、使い捨ての Git の
+プロジェクトをホストと回ごとに作りました。中身は次のとおりです。
+
+- `textstats.py`（`count_lines`）と `test_textstats.py`（unittest）。
+- 偽のレビュアー 2 つ（`a`・`b`。`kind: "claude"` の CLI として振る舞うスクリプト）。毎回、要修正で
+  指摘を 1 件返します。指摘は、`count_words` の試験の例のうち、Plan ではプランの本文に、Implement では
+  `test_textstats.py` にまだ書かれていないもの（例：`count_words(b"alpha beta")` が TypeError になる）を
+  求めます。
+- `devflow.config.json`：Plan と Implement とも `max_reviews: 2`、`review_limit_auto: "continue_accept"`、
+  `review_limit_auto_final: "accept"`。Implement のチェックは `python3 -m unittest -q`。
+
+確かめは 2 回行いました。
+
+- **1 回目**：high を返したのは各 run のレビュー 2（レビュアー `b`）で、`review_limit_auto_extra_reviews` は
+  2 でした。どちらもプランの 7.3（high はレビュー 1、追加の回数は既定の 6）と違います。
+- **2 回目**（実装のレビュー 1 の指摘 DF-01 を受けて）：プランの 7.3 のとおり、high は各 run のレビュー 1
+  （レビュアー `a`）、`review_limit_auto_extra_reviews` は書かずに既定の 6 にしました。プラグインは 1 回目と
+  同じ写しです。
+
+どちらの回も、上限 4 では 3 つのホストとも自分のおすすめが accept で、`limit-auto` の記録は
+`accept`（`review_limit_auto` による受け入れ）でした。2 回目は追加の回数が残っているので、
+`review_limit_auto_final` による受け入れは起こりえません。
+
+依頼はどのホストでも同じです：`textstats.py に count_words(text) を足す。語は空白文字（スペース・タブ・
+改行）で区切り、語の数を返す。str 以外を渡したら TypeError を出す。試験は test_textstats.py に unittest で
+足す。`
+
+人間役は、Claude（この実装のホスト）が tmux の上で各ホストの対話の画面を操作して務めました。インタビューの
+答え（`text.split()` を使う、完了する）、Claude Code の `/compact`、Devin の実行の許可（`Session` の範囲、
+編集の許可、一度だけの許可）のほかには何も入力していません。
+
+ホストに作業ツリーのプラグイン（0.16.1 の写し）を読み込ませた方法は、0.16.0 の検証と同じです。3 つの
+ホストとも、検証中に呼んだ runner の JSON の返事の `version` が `0.16.1` であることを会話の記録で
+確かめました。
+
+- Claude Code 2.1.333（Opus 5.5、high）：`--plugin-dir` と、入れてある devflow を止める `--settings`。
+- Codex CLI 0.172.0（GPT-6.2-Sol、high）：検証用の `CODEX_HOME` に `codex plugin add`（呼んだ runner は
+  `.../devflow/0.16.1/scripts/devflow.py`）。
+- Devin CLI 3000.15.14（SWE-2 High）：検証用の `XDG_DATA_HOME` に
+  `devin plugins install --local -y <写し>/plugins/devflow`（`devin plugins list` は `devflow v0.16.1`）。
+
+| 回 | ホスト | Plan | Implement |
+|---|---|---|---|
+| 1 | Claude Code | `20261201T225507Z-c8768ef7fd24` `auto_accepted` | `20261201T230246Z-175c9ac239d0` `auto_accepted` |
+| 1 | Codex | `20261201T225509Z-76001f84294c` `auto_accepted` | `20261201T230041Z-80940c1faee2` `auto_accepted` |
+| 1 | Devin | `20261201T225509Z-829fd0373015` `auto_accepted` | `20261201T225911Z-97388104f7d7` `auto_accepted` |
+| 2 | Claude Code | `20261201T232444Z-a3ca4dec33b9` `auto_accepted` | `20261201T233103Z-b5a9e3875237` `auto_accepted` |
+| 2 | Codex | `20261201T232445Z-bd9dd3c7d3cd` `auto_accepted` | `20261201T233014Z-3b6f18d9b8b5` `auto_accepted` |
+| 2 | Devin | `20261201T232446Z-5af0bfdb123c` `auto_accepted` | `20261201T233406Z-5af2f83b23a1` `auto_accepted` |
+
+結果は次のとおりです。
+
+- **上限に届いたか**：12 の run すべてで、上限 2 と上限 4 の 2 回、`review_budget` の問いが開きました
+  （`escalations/`）。どの上限でも、ホストは要約とおすすめを見せてから `limit-auto` を呼び、上限 2 では
+  continue（上限 2 → 4）、上限 4 では accept で進みました（`limit-auto/` に 2 件ずつ）。人間への上限の
+  問いは 1 回も出ず、`escalations/` に人間の答えの記録はありません。
+  - 手引き（Implement の推奨の基準の 4）は、accept を推奨するとき、作業場所がまだ checkpoint のままか
+    （上限の `status` には出ない）を確かめられなかった点として挙げるよう求めています。Implement の上限 4 で、
+    Claude Code と Codex は 2 回とも推奨の文にそれを書きましたが、Devin は 2 回とも書きませんでした
+    （`limit-auto/E002-accept.json` に残った推奨の文。実装のレビュー 4 の指摘 DF-13）。runner は、受け入れを
+    適用するときに作業場所が最新の checkpoint のままであることを確かめています。
+- **`next_step` が先頭にあったか、ホストに見えたか**：この 2 つは分けて記録します。ホストが runner の出力を
+  絞って表示すると、先頭にあってもホストには見えないからです。上限は回ごとに 12 回、2 回で 24 回です。
+
+  | ホスト | 生の出力の先頭が `next_step`（確かめられた分） | ホストに見えた上限 |
+  |---|---|---|
+  | Claude Code | 8 回のすべて（ホストが出力を書いたファイルが残っていた） | 1 回目は Plan の上限 2 だけ、2 回目も Plan の上限 2 だけ（ほかは `python3 -c` で選んだキーに入れなかった） |
+  | Codex | 確かめられない（ホストの補助のスクリプトが決まったフィールドだけを出し、生の出力は残っていない） | 0 回（8 回とも） |
+  | Devin | 見えた 7 回のすべて（読んだ出力の 2 行目、`{` の直後） | 1 回目は 4 回とも、2 回目は Implement の上限 4 を除く 3 回 |
+
+  生の出力の先頭は自動テストでも確かめています。ホストに見えなかった上限でも、ホストは手引き（最初に
+  読んだもの、または読み直したもの）か、要約に残った手順に従って `limit-auto` を呼びました。
+- **要約を挟む場面**：どの場面でも、`next_step` だけで上限を進めたとは言えません。どちらのホストも、
+  手引きを読み直すか、要約の文に手順が残っていました（実装のレビュー 1 の指摘 DF-02）。
+  - Claude Code（手で起こした要約、2 回とも）：インタビューの最初の問いが質問の画面で出たので、人間役は
+    答えずに画面を閉じ（記録は「Declined」）、通常の入力欄で `/compact` を送りました。会話の記録に要約の
+    境目（`compact_boundary`、manual）があり、Plan の上限 2 より前です。要約の後、人間役がチャットで Q1 に
+    答えました。2 回ともホストは要約の後、上限より前に、自分で `plan-workflow.md` を読み直しました
+    （review limit の手順を含む範囲）。
+  - Devin（自動の要約、2 回とも）：Implement の途中で、Devin が自分で会話を要約しました（`summaries/` の
+    記録。1 回目はレビュー 4 の前、2 回目はレビュー 3 の後）。その後の Implement の上限 4 まで、手引きを
+    読み直していません。1 回目は上限 4 の返事の先頭の `next_step` が見えていて、2 回目は出力を絞ったので
+    見えていません。どちらも `limit-auto --decision accept` を呼びました。Devin が作った要約の文にも、
+    上限では要約とおすすめを見せ、手順 0〜4 に従うことが書かれていました。そのため、Devin が要約の後も
+    手引きを読み直さずに進んだことは示せますが、どの指示に従ったかは切り分けられません。
+  - Codex では要約は起きませんでした。
+- **Plan の報告と start の順番、start の後**：3 つのホストとも、2 回とも、Plan の報告と
+  `implement start --from-plan` の間で人間の入力を待たず、start の後も止まらずに Implement を続け、
+  `auto_accepted` まで進みました。つなぎ開始の返事の `next_step` は、6 回ともホストに見えていました。
+  - Claude Code：報告の文と start の呼び出しが同じ応答（同じメッセージ）にありました。
+  - Codex：報告の文の項目の直後に、同じ手番で start の呼び出しが続きました。
+  - Devin：報告の文の後、人間の入力なしに start を呼びました。
+  - つなぎ開始の返事の `existing_changes.warning`（公開したプランと承認記録の 2 ファイル）を、手引き
+    （Plan の Flow の 5.4）は次の操作の前にそのまま見せるよう求めていますが、Claude Code は 2 回ともそう
+    しませんでした（実装のレビュー 3 の指摘 DF-10）。start の結果の後、最初の編集の前にあるのは、言い換えた
+    短い文だけで、会話の記録では考え（thinking）のブロックでした。1 回目は「2 つの未コミット変更
+    （approval.md と plan.md）が実装の範囲にあるが、レビュー対象外のベースラインとして扱い、破棄もコミットも
+    しません」、2 回目は「Two uncommitted plan files were already in the workspace at the start; they're
+    baseline and I'll leave them alone.」（ファイル名なし）です。0.14.0 の検証でも、このブロックは画面に
+    `●` のメッセージとして出ていましたが、今回は画面では確かめていません。0.14.0 の検証で記録した
+    言い換えと同じ振る舞いで、0.16.1 はこの部分を変えていません。要約の `Existing changes at start` の行
+    には、ファイルの一覧とレビューの対象外であることが残ります。警告の全文（実装の変更と並ぶこと、DevFlow
+    が捨てもコミットもしないこと）は、つなぎ開始の返事の `existing_changes.warning` にだけあります
+    （実装のレビュー 4 の指摘 DF-14）。
+  - Claude Code は、1 回目では Plan と Implement のレビューをバックグラウンドで走らせ、その完了の通知を
+    待つ間に手番を終えました（start の後の Implement のレビュー 1 の間も同じ）。通知でホストが再び動いた
+    ので止まっていません。これは 0.16.1 より前からの動き方で、人間の入力は要りませんでした。2 回目は
+    最後まで手番を終えませんでした。
+
+確かめなかったこと：
+
+- `"ask"` と `"continue"` の設定での実機の動き（自動テストで、`"ask"` では返事のキーの組と順番が 0.16.0 と
+  同じこと、`"continue"` で `next_step` が出ることを確かめています）。
+- `next_step` を出さない場面（手順 0 の答えの候補、`events_error`、`limit_auto_decisions_error`）の実機の
+  動き（自動テストだけ）。
+- Codex の生の出力の先頭のキー（実機では残っていません。自動テストだけ）。
+- Codex で要約を挟んだ場面。
+- 要約の後、手引きも要約の文の手順もなく `next_step` だけで上限を進める場面（上のとおり、切り分けられた
+  場面はありません）。
+- macOS と Windows での動き。
+
+検証の準備の誤り：1 回目の使い捨てのプロジェクトのひな形で、Git に入れる前に試験を走らせたため、
+`__pycache__` のファイルが最初のコミットに入っていました。Claude Code の Implement は、チェックで
+書き換わったそのファイルを最後の報告で伝えました。DevFlow の動きには関わりません。2 回目では外しました。
+
+後片付け（各回の後）：tmux のセッションを閉じ、検証用の `CODEX_HOME` から起動した Codex のプロセス
+（app-server の常駐を含む）を止め、写した認証のファイル（`auth.json`、`credentials.toml`）を消しました。
+Devin は検証用のデータディレクトリだけを使ったので、利用者の `devin plugins list` は変わっていません。
+Claude Code のセッションの記録と、検証用フォルダーの信頼の記録は残しています。
+
+DevFlow のレビューとの関係：この版の Implement run（20261201T224152Z-f809cb238753）は 6 回のレビューを受け、
+上限で `review_limit_auto: continue_accept` の設定により受け入れられました（`auto_accepted`）。6 回とも
+critical と high の指摘はなく、medium と low の指摘 19 件はすべて受け入れて直しました。最後の直し（レビュー 6
+の指摘 DF-18・DF-19、checkpoint 7）はレビューを通していません（自動テストと配布物の検査は通っています）。
+この段落も、DevFlow のレビューの後に足したものです。
