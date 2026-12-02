@@ -349,6 +349,7 @@ class EngineTests(PlanRunFixture):
         self.assertEqual(payload["interview_verbatim"]["messages"][-1]["content"], self.answer)
         self.assertEqual(payload["decisions_and_constraints"]["summary"], read_json(self.run / "decisions.json")["summary"])
         self.assertEqual(payload["plan_sha256"], initial["plan_hash"])
+        self.assertEqual(payload["plan_markdown"], Path(initial["current_plan"]).read_text(encoding="utf-8"))
         self.assertEqual(payload["revision_history"], [])
         self.assertEqual(payload["previous_reviews"], [])
         self.assertNotIn("PREVIOUS SESSION SECRET", packet)

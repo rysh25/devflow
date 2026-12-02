@@ -107,11 +107,11 @@ class DistributionTests(unittest.TestCase):
     def test_static_validate_current_bundle(self):
         result = package.validate(self.clone())
         self.assertEqual(result["marketplace"], "devflow-marketplace")
-        self.assertEqual(result["plugins"], {"devflow": "0.16.1"})
+        self.assertEqual(result["plugins"], {"devflow": "0.17.0"})
 
     def test_release_versions_are_consistent(self):
         manifest = json.loads((ROOT / "plugins/devflow/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.16.1")
+        self.assertEqual(manifest["version"], "0.17.0")
         package = ROOT / "plugins/devflow/scripts/devflow_core"
         defining = []
         for source in sorted(package.rglob("*.py")):
@@ -364,6 +364,61 @@ class DistributionTests(unittest.TestCase):
                      "do not end your turn until implement-workflow.md says to stop",
                      "a technical pause (`paused_error`)"):
             self.assertIn(part, flow)
+
+    def test_the_usage_context_has_one_place_and_the_workflows_point_to_it(self):
+        # The usage context is one paragraph of the Design balance section; the severity rules and
+        # the Recommendations section use it, and the workflows only point to them.
+        plugin = ROOT / "plugins" / "devflow"
+        core = plugin / "scripts" / "devflow_core"
+        references = plugin / "references"
+        rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
+        design = rules[rules.index("### Design balance"):rules.index("### Recommendations")]
+        paragraphs = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", design))
+                      if text.startswith("The usage context is")]
+        self.assertEqual(len(paragraphs), 1)
+        self.assertEqual(" ".join(rules.split()).count("The usage context is"), 1)
+        for part in ("the people", "where it runs", "what crosses its boundary", "the data it handles",
+                     "its scale", "unknown", "the wider one", "a departure from the plan"):
+            self.assertIn(part, paragraphs[0])
+        for path in (core / "plan" / "reviewer.md", core / "implement" / "reviewer.md",
+                     references / "plan-workflow.md", references / "implement-workflow.md"):
+            with self.subTest(path=path.name):
+                self.assertNotIn("The usage context is", " ".join(path.read_text(encoding="utf-8").split()))
+        report = " ".join(rules[rules.index("### What to report"):rules.index("### Design balance")].split())
+        self.assertIn("normal use under the usage context", report)
+        recommendations = rules[rules.index("### Recommendations"):]
+        rejections = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", recommendations))
+                      if "does not fit the usage context" in text]
+        self.assertEqual(len(rejections), 1)
+        for part in ("rule out", "not critical", "does not require the human", "leaves no requirement",
+                     "never rejected for this reason"):
+            self.assertIn(part, rejections[0])
+        # Each changed part, cut by its anchor and item number (or, for the interview, the paragraph after the
+        # heading); every physical line stays within 1200 characters (Devin's Read cuts long lines).
+        changed = (("plan-workflow.md", "For `awaiting_revision`:", 1), ("plan-workflow.md", "## Human interview and initial plan", None),
+                   ("implement-workflow.md", "## Loop", 4))
+        for name, anchor, number in changed:
+            lines = (references / name).read_text(encoding="utf-8").splitlines()
+            with self.subTest(reference=name, part=anchor):
+                after = lines.index(anchor) + 1
+                if number is None:
+                    first = next(index for index in range(after, len(lines)) if lines[index].strip())
+                    end = next(index for index in range(first, len(lines) + 1) if index == len(lines) or not lines[index].strip())
+                else:
+                    first = next(index for index in range(after, len(lines)) if lines[index].startswith(f"{number}. "))
+                    end = next(index for index in range(first, len(lines)) if lines[index].startswith(f"{number + 1}. "))
+                for line in lines[first:end]:
+                    self.assertLessEqual(len(line), 1200)
+                part = " ".join(" ".join(lines[first:end]).split())
+                if number is None:
+                    self.assertTrue(part.startswith("Before you invoke or read the interview skill, read the usage context paragraph"))
+                else:
+                    sentences = [sentence for sentence in re.split(r"(?<=[.;]) ", part)
+                                 if "does not fit the usage context" in sentence]
+                    self.assertEqual(len(sentences), 1)
+                    self.assertIn("common Recommendations section", sentences[0])
+        self.assertTrue((ROOT / "AGENTS.md").is_file())
+        self.assertEqual((ROOT / "CLAUDE.md").read_text(encoding="utf-8").strip(), "@AGENTS.md")
 
     def test_the_interview_criteria_and_the_developer_policy_each_have_one_place(self):
         # The criteria for the questions a recommended interview lets the host decide live
@@ -720,14 +775,14 @@ class DistributionTests(unittest.TestCase):
             # All paths were generated and checked in this test, not untrusted ZIP input.
             archive.extractall(extracted)
         release = extracted / "devflow"
-        self.assertEqual(package.validate(release)["version"], "0.16.1")
+        self.assertEqual(package.validate(release)["version"], "0.17.0")
         independent = self.base / "devflow-only"
         shutil.copytree(release / "plugins" / "devflow", independent)
         self.assertFalse((independent / "shared").exists())
         result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), "--version"],
             cwd=self.base, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.16.1", result.stdout)
+        self.assertIn("0.17.0", result.stdout)
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
                 result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), flow, "--help"],
