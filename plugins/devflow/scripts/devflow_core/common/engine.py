@@ -13,7 +13,7 @@ from . import summary
 from .errors import DevFlowError
 from .review import (LIMIT_AUTO_KEY, REVIEW_BUDGET, auto_continue_fits, check_limit_auto, check_limit_auto_record,
                      decide_at_limit, limit_auto_allows, limit_auto_decisions, limit_auto_final, limit_auto_name,
-                     limit_auto_record, limit_auto_records)
+                     limit_auto_next_step, limit_auto_record, limit_auto_records)
 from .runs import RUNNER_WAIT, TERMINAL, RunStore
 from .sessions import approval_evidence, prefilled_question_events
 from .storage import json_bytes, now, read_json, writable_text
@@ -216,7 +216,9 @@ class RunEngine:
                           limit_auto_decisions_error=f"The automatic decision records cannot be verified: {exc}")
         self._review_summary(state, result)
         self._status_details(state, result)
-        return result
+        # The host's next action at the review limit, first so that a cut output still shows it.
+        next_step = limit_auto_next_step(self.workflow.name, state, result)
+        return result if next_step is None else {"next_step": next_step, **result}
 
     def _review_summary(self, state: dict, result: dict) -> None:
         """The review summary, while the review limit question waits and after the run ends.

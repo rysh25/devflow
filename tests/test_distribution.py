@@ -107,11 +107,11 @@ class DistributionTests(unittest.TestCase):
     def test_static_validate_current_bundle(self):
         result = package.validate(self.clone())
         self.assertEqual(result["marketplace"], "devflow-marketplace")
-        self.assertEqual(result["plugins"], {"devflow": "0.16.0"})
+        self.assertEqual(result["plugins"], {"devflow": "0.16.1"})
 
     def test_release_versions_are_consistent(self):
         manifest = json.loads((ROOT / "plugins/devflow/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.16.0")
+        self.assertEqual(manifest["version"], "0.16.1")
         package = ROOT / "plugins/devflow/scripts/devflow_core"
         defining = []
         for source in sorted(package.rglob("*.py")):
@@ -283,6 +283,87 @@ class DistributionTests(unittest.TestCase):
             for sentence in sentences:
                 with self.subTest(reference=name, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
+
+    def test_the_review_limit_question_and_the_chained_start_keep_the_host_going(self):
+        # The awaiting_human step sends the review limit question to the review limit steps first,
+        # before the general question handling, and the flow never ends its turn between the Plan's
+        # report and the chained start or after it.
+        references = ROOT / "plugins" / "devflow" / "references"
+        branch = ("For the review limit question (`escalation.detail.kind` is `review_budget`), do not ask it yet: "
+                  "first read `config.review_limit_auto` in `status` (a field of `config`, not a top-level field)")
+        helper = "the runner's `next_step` field, when present, says the same and only helps"
+        def physical(name, start):
+            """The physical lines of the step that starts with ``start``: its first line and its
+            indented continuation lines (the implement guide wraps its item 5 so no host cuts it short)."""
+            lines = (references / name).read_text(encoding="utf-8").splitlines()
+            first = next(index for index, line in enumerate(lines) if line.startswith(start))
+            if name == "implement-workflow.md":
+                # The whole list item, up to the next item, also when a blank line splits it.
+                end = next(index for index in range(first + 1, len(lines)) if lines[index].startswith("6. "))
+            else:
+                end = first + 1  # a table row is one line
+            return lines[first:end]
+
+        def item(name, start):
+            """The same step as one line, whitespace normalized."""
+            return " ".join(" ".join(physical(name, start)).split())
+
+        for name, start in (("plan-workflow.md", "| `awaiting_human` |"), ("implement-workflow.md", "5. **awaiting_human**")):
+            line = item(name, start)
+            with self.subTest(reference=name):
+                for part in (branch, helper, "do not read its absence as `ask`", "For any other pending question"):
+                    self.assertIn(part, line)
+                general = line.index("For any other pending question")
+                # Both pieces of the review limit guidance come before the general question handling.
+                self.assertLess(line.index(branch), general)
+                self.assertLess(line.index(helper), general)
+        line = item("implement-workflow.md", "5. **awaiting_human**")
+        # Each physical line of the item stays short enough for a host that cuts long lines.
+        self.assertLessEqual(max(len(text) for text in physical("implement-workflow.md", "5. **awaiting_human**")),
+                             1200)
+        # The review limit paragraph asks only when the review limit steps send the question to the human.
+        self.assertIn("only when those steps send the question to the human (never while "
+                      "`limit_auto_decisions_error` is set), ask its exact question", line)
+        self.assertNotIn("unless the run's `review_limit_auto` setting applies it", line)
+        # The review limit branch itself asks with the native question tool and without prefilled answers.
+        self.assertLess(line.index("with the native question tool and without prefilled answers like any other question"),
+                        line.index("For any other pending question"))
+        for part in ("with the native question tool and without prefilled answers like any other question",
+                     "Only a successful recorded native question response after the escalation can resolve it",
+                     '`resolve --event-id EVENT_ID --decision DECISION --reason "Faithful interpretation of actual answer"`',
+                     '`resolve --event-id EVENT_ID --decision continue|stop|accept --reason "Faithful interpretation of '
+                     'actual answer"`'):
+            self.assertIn(part, line)
+        # Each complete resolve form sits in its own part: the generic one in the shared part, the
+        # review limit one in the review limit question's paragraph.
+        shared, limit = line.index("For every question:"), line.index("For the review limit question, follow")
+        generic = '`resolve --event-id EVENT_ID --decision DECISION --reason "Faithful interpretation of actual answer"`'
+        budget = ('`resolve --event-id EVENT_ID --decision continue|stop|accept --reason "Faithful interpretation of '
+                  'actual answer"`')
+        self.assertEqual((line.count(generic), line.count(budget)), (1, 1))
+        self.assertTrue(shared < line.index(generic) < limit < line.index(budget))
+        # cancel belongs to the other questions; stop belongs to the review limit question's paragraph.
+        self.assertLess(line.index("For any other pending question"), line.index("`--decision cancel`"))
+        self.assertLess(line.index("`--decision cancel`"), line.index("For every question:"))
+        self.assertEqual(line.count("`--decision cancel`"), 1)
+        self.assertLess(line.index("For the review limit question, follow"), line.index("`--decision stop`"))
+        # A summary that cannot be built gets no recommendation, in both state instructions too.
+        for name, start in (("plan-workflow.md", "| `awaiting_human` |"), ("implement-workflow.md", "5. **awaiting_human**")):
+            self.assertIn("(if `review_summary_error` is set instead, say so), then give your recommendation unless "
+                          "the recommendation criteria withhold it (as they do for `review_summary_error`, "
+                          "`events_error` or a conflict with a human decision)", item(name, start))
+        for name in ("plan-workflow.md", "implement-workflow.md"):
+            text = " ".join((references / name).read_text(encoding="utf-8").split())
+            self.assertIn("(if `review_summary_error` is set instead, say so) and write your recommendation unless the "
+                          "recommendation criteria withhold it", text)
+            self.assertNotIn("otherwise give your recommendation", text)
+        plan = (references / "plan-workflow.md").read_text(encoding="utf-8")
+        flow = plan[plan.index("## Flow"):plan.index("## Prompt provenance")]
+        for part in ("in the message of item 5.3, not before it", "do not end your turn between them",
+                     "on Claude Code a reply without a tool call ends it",
+                     "do not end your turn until implement-workflow.md says to stop",
+                     "a technical pause (`paused_error`)"):
+            self.assertIn(part, flow)
 
     def test_the_interview_criteria_and_the_developer_policy_each_have_one_place(self):
         # The criteria for the questions a recommended interview lets the host decide live
@@ -639,14 +720,14 @@ class DistributionTests(unittest.TestCase):
             # All paths were generated and checked in this test, not untrusted ZIP input.
             archive.extractall(extracted)
         release = extracted / "devflow"
-        self.assertEqual(package.validate(release)["version"], "0.16.0")
+        self.assertEqual(package.validate(release)["version"], "0.16.1")
         independent = self.base / "devflow-only"
         shutil.copytree(release / "plugins" / "devflow", independent)
         self.assertFalse((independent / "shared").exists())
         result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), "--version"],
             cwd=self.base, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.16.0", result.stdout)
+        self.assertIn("0.16.1", result.stdout)
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
                 result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), flow, "--help"],

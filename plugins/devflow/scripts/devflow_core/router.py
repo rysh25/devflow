@@ -285,6 +285,27 @@ def _start_result(project: Path, flow: str, run_id: str, all_stores: dict[str, R
             **WORKFLOWS[flow].start_fields(store, store.read(run_id))}
 
 
+#: ``next_step`` of a successful chained start (``implement start --from-plan``).
+CHAINED_NEXT_STEP = (
+    "Flow: Implement run {run_id} continues now, in this same turn. Follow references/implement-workflow.md "
+    "with --run {run_id} (show existing_changes.warning first when it is set). Ending your turn stops the flow "
+    "(on Claude Code, a reply without a tool call ends it): do not end it until implement-workflow.md says to "
+    "stop — any stop it names, such as a terminal state, a question for the human, a technical pause "
+    "(paused_error), or a permission the host asks for.")
+
+
+def _chained_result(project: Path, run_id: str, all_stores: dict[str, RunStore], host: str,
+                    *, already_started: bool) -> dict:
+    """A chained start's result: the start result with ``next_step`` first. A rejoined run that
+    already waits at its review limit keeps that next step after the chained one."""
+    result = _start_result(project, "implement", run_id, all_stores, host)
+    steps = [CHAINED_NEXT_STEP.format(run_id=run_id)]
+    if "next_step" in result:
+        steps.append(result["next_step"])
+    rest = {key: value for key, value in result.items() if key != "next_step"}
+    return {"next_step": " ".join(steps), **rest, **({"already_started": True} if already_started else {})}
+
+
 def _chained_run(all_stores: dict[str, RunStore], plan_run_id: str, plan_hash: str) -> dict | None:
     """The Implement run chained from this Plan run (check 7): only current-format runs
     whose frozen plan has the Plan's hash have their ``request.json`` read."""
@@ -419,7 +440,7 @@ def runner_start_from_plan(project: Path, session: str | None, plan_run_id: str,
             sessions.write_record(project, record, WORKFLOWS)
             documents = read_project_settings(project, host, WORKFLOWS)
     if rejoined is not None:
-        return {**_start_result(project, "implement", rejoined, all_stores, host), "already_started": True}
+        return _chained_result(project, rejoined, all_stores, host, already_started=True)
     chain = {"plan_run_id": plan_run_id, "plan_hash": plan["plan_hash"], "plan_path": publication["path"],
              "approval_path": publication["approval_path"]}
     with _prepared(project, pending, all_stores, documents, {**(options or {}), "chain": chain}) as prepared:
@@ -442,8 +463,8 @@ def runner_start_from_plan(project: Path, session: str | None, plan_run_id: str,
                 state = _commit(session, pending, all_stores, prepared)
                 sessions.write_record(project, _bound(record, "implement", state["run_id"]), WORKFLOWS)
     if rejoined is not None:
-        return {**_start_result(project, "implement", rejoined, all_stores, host), "already_started": True}
-    return _start_result(project, "implement", state["run_id"], all_stores, host)
+        return _chained_result(project, rejoined, all_stores, host, already_started=True)
+    return _chained_result(project, state["run_id"], all_stores, host, already_started=False)
 
 
 def flow_warnings(project: Path, host: str, plan_state: dict) -> list[str]:
@@ -670,7 +691,9 @@ def status(project: Path, session: str | None, run_id: str | None, host: str) ->
             return info.public()
         if info.format == "invalid":
             raise DevFlowError(f"Run {run_id} cannot be read: {info.error}")
-        return {"flow": flow, **WORKFLOWS[flow].engine(project, host=host).status(run_id)}
+        result = WORKFLOWS[flow].engine(project, host=host).status(run_id)
+        # The review limit's next step stays first (RunEngine.status puts it there).
+        return {**({"next_step": result["next_step"]} if "next_step" in result else {}), "flow": flow, **result}
     record, record_error, current = None, None, None
     if session:
         try:
