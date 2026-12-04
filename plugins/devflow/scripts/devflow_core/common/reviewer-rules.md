@@ -104,7 +104,7 @@ fit:
 
 ### Design balance
 
-Check design balance as one point of view, in the three directions below, and
+Check design balance as one point of view, in the four directions below, and
 report a problem only with the evidence asked for below.
 
 Too much: abstractions, settings or plugin mechanisms for kinds of things that
@@ -121,6 +121,26 @@ already has several kinds of (in DevFlow, for example, hosts, reviewer CLIs or
 operating systems) built for one kind only; a change that closes or breaks an
 existing extension point or interface. Being easy to change means clear
 boundaries, no duplication and simplicity, not more abstraction.
+
+Too rigid: the content a project builds and keeps changing — its rules (rule
+documents, configuration and record formats, checks and pass criteria), its
+procedures (fixed procedures such as a release or an operation; in DevFlow, the
+workflows its guides describe) and its implementation (code and tests) — fixed
+in more detail than the current requirements need, so that it leaves no room
+for later changes. For example: every case that exists today listed and all
+others rejected, so that each new kind needs an edit; details that no
+requirement asks for (values, order, wording, formats, the steps of a
+procedure) fixed; case-by-case rules and exceptions added where one principle
+would do; a test that fixes incidental details of the current form (wording,
+order, internal shape) instead of the requirement. Too much builds more than
+the need for a future that does not exist yet; too rigid fixes the present more
+tightly than the need and closes off the future: build no more, and fix no
+more, than the need. Unlike too hard to change, it needs no foreseeable change:
+fixing more than the requirements need is itself the ground. This direction
+judges what a change makes the project build or change, not how the work is
+done: how an Issue is written, what a plan contains and how the implementation
+proceeds are not judged by it, and a plan is judged by what it makes the
+project build.
 
 Too wasteful: a way of doing something that is clearly less efficient than the
 standard way at the scale that the material or the project shows, chosen
@@ -151,24 +171,37 @@ document or check that already covers the need), and the recommendation names
 it; and the complexity has a real cost, such as branches no test covers, more
 ways to fail, or maintenance work.
 
+Too rigid is a defect only when the finding's evidence shows all three of
+these: no requirement in that material needs that detail; a looser or simpler
+alternative meets the same requirements, and the recommendation names it (a
+one-line principle, an existing check, a test of the content instead of its
+wording); and the detail has a real cost the material shows, such as several
+places to edit for one change, an edit for each new kind, or a test that fails
+on a difference of wording, not of content. These are never too rigid: rules
+for security, privacy and protection against data loss; decisions that need
+human authority (scope, cost, dependencies, actions outside the project and the
+like); rules on rights and law; what a requirement or a recorded human decision
+demands, including rules the project decided for itself; and the records and
+checks DevFlow relies on for what it guarantees.
+
 Too wasteful is a defect only when the finding's evidence names what shows that
 scale (a requirement or a decision in that material, a project document, or the
 code) and the recommendation names the standard, more efficient way. Without
 such evidence, do not report it. An optimization beyond that, which no
 measurement or performance requirement supports, is still too much.
 
-A foreseeable change counts only when one of these shows it, and the finding's
-evidence names which one: that material states it (for a plan review, the
-request, the interview, its recorded decisions and constraints, the plan or a
-recorded human decision; for a code review, the frozen plan or a recorded human
-decision); the source code shows it (several implementations of the same thing
-already exist, an extension point already exists, or the change under review
-itself edits the same knowledge in several places); or a project document, such
-as the README or the docs, states it. TODO or FIXME comments and notes about
-future work, an abstraction with a single implementation or an unused hook, and
-the Git history do not count. Without such evidence, the simpler design is the
-right one. When a finding reports too much and none of these supports the
-mechanism, say so in its evidence.
+A foreseeable change (for too much and too hard to change) counts only when one
+of these shows it, and the finding's evidence names which one: that material
+states it (for a plan review, the request, the interview, its recorded decisions
+and constraints, the plan or a recorded human decision; for a code review, the
+frozen plan or a recorded human decision); the source code shows it (several
+implementations of the same thing already exist, an extension point already
+exists, or the change under review itself edits the same knowledge in several
+places); or a project document, such as the README or the docs, states it. TODO
+or FIXME comments and notes about future work, an abstraction with a single
+implementation or an unused hook, and the Git history do not count. Without such
+evidence, the simpler design is the right one. When a finding reports too much
+and none of these supports the mechanism, say so in its evidence.
 
 Do not report complexity that the human explicitly decided on or that a
 requirement, such as cross-platform behavior or security, needs. When removing
@@ -236,15 +269,31 @@ a review asks for, such as cross-platform behavior, security, privacy and
 failure recovery, apply as far as the usage context reaches; check an aspect it
 leaves unknown as before.
 
+Rigor balance: the depth of verification — tests, runs in the real environment,
+reviews, and how far cases are examined — matches, under the usage context, how
+large the harm of a mistake would be and how hard it is to undo. For example, a
+rewording in the README needs only a reread; guarding a tool one person uses
+locally against an input that almost never occurs, when a mistake would do
+little harm and is easy to undo, needs only a one-line assumption in the plan;
+a change in how a main feature behaves needs tests and review; a record format,
+a publishing procedure or the handling of personal data needs tests, a run in
+the real environment and several reviews. It does not change what to report or
+how severity is set (What to report). It sets how much verification a plan
+plans and an implementation does, how large a fix or verification a
+recommendation proposes, and whether the effort of a verification or fix
+matches the harm it prevents when the host recommends or decides on a finding.
+
 ### Recommendations
 
 For every finding in this review, whatever its category, make the
 recommendation the simplest change that fixes the defect within its bounds —
 the request as the recorded decisions amend it in a plan review, the frozen
 plan and the recorded decisions in an implementation review: do not propose a new
-mechanism, special case or setting when a simpler fix exists, and propose
-only what the verified APIs, checked conditions and the project's
-conventions support. For a finding that something is too hard to change,
+mechanism, special case or setting, or a rule, check, test or procedure fixed
+more tightly than the requirements need (too rigid), when a simpler fix exists;
+keep the verification you propose to the depth the rigor balance (Design
+balance section) calls for; and propose only what the verified APIs, checked
+conditions and the project's conventions support. For a finding that something is too hard to change,
 recommend the smallest change that lets that change be made in one place.
 
 Reuse what already exists: when the code, documents or checks already present
@@ -263,7 +312,8 @@ leaves no requirement of the request, the frozen plan or a recorded human
 decision unmet (changing one goes to the human through the existing steps), and
 either the facts that the sources of the usage context state rule out the way
 the problem happens, or, under the usage context, even the smallest fix costs
-more than the harm it prevents; for either reason, the `reason` names the source
+more than the harm it prevents (weighed as the rigor balance weighs them); for
+either reason, the `reason` names the source
 (a project-relative path with a heading or line, or the plan's usage context
 section), and then says how its facts rule the problem out, or compares the
 smallest fix's cost with the harm it prevents under the usage context. A

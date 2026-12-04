@@ -72,10 +72,12 @@ packet's `revision_history`), is resolved once the current plan reflects it.
    as well supported, the question is not settled.
 2. Verified: the facts the answer relies on were checked in the actual files,
    code or output, and the recommendation follows the host's recommendation
-   rules: compared on the balance between a consistent design and
-   over-engineering, on feasibility and efficiency, and on the conventions of
-   the project and of its language and libraries, together with the
-   developer's policy.
+   rules: compared on the design balance as the Design balance section defines
+   it (a consistent design with the generality a real need calls for, neither
+   over-engineered nor fixed more tightly than the need), on feasibility and
+   efficiency, on the conventions of the project and of its language and
+   libraries, and on whether the effort matches the harm it prevents (the rigor
+   balance of that section), together with the developer's policy.
 3. No departure: the answer departs from neither the request nor a human
    decision, as What to report counts a departure (widening the scope is one;
    narrowing back to what the request states is not).
