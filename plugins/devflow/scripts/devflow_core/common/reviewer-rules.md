@@ -61,6 +61,24 @@ takes nothing in from outside), or a problem that was there before the change
 under review (the plan, or the diff) when the change neither relies on it nor
 makes it worse.
 
+The use is the whole usage context (Design balance section) — every host,
+operating system and user setting it covers, not only the plan's examples or
+its main path — and the human actions in it, such as a mistyped value, stopping
+and resuming, or changing a setting partway. A finding of wrong behavior needs,
+besides the evidence above, evidence that the kind of input, state or sequence
+that causes it comes in the use; without it, do not report the finding. Judge
+by whether that kind comes, not by whether the input that reproduces it is made
+up: a deliberately broken example that shows a test misses a defect, or a
+throwaway example of a state that does occur, is valid evidence. This added
+condition does not apply when the consequence is the one critical describes,
+when the case comes in from outside the project (what crosses its boundary),
+when the request, the plan, a stated requirement or a recorded human decision
+in the material this review receives asks for that case, or when the usage
+context leaves the aspect that decides it unknown: then evidence that the
+defect itself can happen is enough, as for the other kinds of problem, and that
+the usage context places the case outside the use does not by itself rule it
+out.
+
 Check, from the plan or diff and the actual materials, whatever the change
 assumes that you can verify: that each API, hook and CLI feature it relies on
 exists, and that the repository or environment conditions it counts on hold.
@@ -108,8 +126,11 @@ Check design balance as one point of view, in the four directions below, and
 report a problem only with the evidence asked for below.
 
 Too much: abstractions, settings or plugin mechanisms for kinds of things that
-do not exist yet (over-engineering); optimization that no measurement or
-performance requirement supports; an implementation that departs, without a
+do not exist yet (over-engineering); handling for cases the use does not bring,
+such as a branch or check for input, state or settings that do not come under
+the usage context, an option or output that nothing reads, or a second check of
+what is already checked; optimization that no measurement or performance
+requirement supports; an implementation that departs, without a
 reason, from the project's conventions or from the standard way of its language
 or libraries; a document or a test that no requirement or decision needs, whose
 removal still meets the same requirements and the same verification, and whose
@@ -147,6 +168,32 @@ standard way at the scale that the material or the project shows, chosen
 without a reason; for example, reading the same whole file again for every
 item, or a nested loop over input that has no upper bound.
 
+Check too much by looking for present use, not only for new defects. For each
+part that the plan makes the project build or that the diff adds — for example
+a branch, an option, a field, an output, a check, a test or a document passage
+— look for what calls it, what reads it, or the requirement that asks for it. A
+part counts as used when the use goes through it (a general form driven by data
+counts when the present data runs through it), or when a requirement, a
+recorded human decision or a foreseeable change (as defined below) in the
+material this review receives needs it. A test that only checks the part is not
+a use of it: look for a use, a reader or a requirement that needs the part
+itself. For a check, a test or a document passage that repeats another, that
+the use runs or reads both is not enough: each must carry something the other
+does not, and one whose removal, or replacement by a reference to the other,
+keeps the same requirements, verification and what its reader needs is judged
+by the conditions below. A broad instruction about generality, such as working
+with other data by changing only the data, asks that names not be fixed in the
+code; it does not require handling every case, and only a requirement that
+names what will change counts. In a plan review, that the plan says it builds a
+part is not a use of it: look for the use in the request, the interview, the
+recorded decisions, the project, or a later step or Issue that the plan names
+for that part. A plan that builds a part for a later step names that step or
+Issue; intent nobody wrote down does not count. A part nothing reaches is too
+much: report it with what you searched as its evidence; the simpler alternative
+is to leave it out, with a one-line assumption in the plan when missing that
+case would matter. Apply this check to plans in plan review, because the
+implementation review takes the frozen plan as its requirements.
+
 A plan that splits approved work into several plans or runs is judged under
 whichever existing criterion the evidence fits: a departure when it
 concretely shows work left unfinished, or a balance defect when it shows
@@ -166,10 +213,11 @@ no requirement in that material needs the mechanism, abstraction, optimization
 or artifact; a simpler, standard alternative meets the same requirements —
 and, for a document or a test, the same verification — (the standard
 library, an existing function or
-convention of the project, a widely used way of writing it, or the existing
-document or check that already covers the need), and the recommendation names
-it; and the complexity has a real cost, such as branches no test covers, more
-ways to fail, or maintenance work.
+convention of the project, a widely used way of writing it, the existing
+document or check that already covers the need, or leaving the part out), and
+the recommendation names it; and the complexity has a real cost, such as
+branches no test covers, more ways to fail, code, tests or text kept with no
+use, or maintenance work.
 
 Too rigid is a defect only when the finding's evidence shows all three of
 these: no requirement in that material needs that detail; a looser or simpler
@@ -239,11 +287,12 @@ The usage context is how the project's result is used, in five aspects: the
 people (who uses it, how many, and whether they are trusted); where it runs (a
 local machine, a server, or the environments and operating systems it is
 distributed to); what crosses its boundary (what goes out to other systems or
-people, and what comes in from outside); the data it handles (personal
-information, secrets, and what cannot be recovered once lost); and its scale
-(amounts, frequency, and what runs at the same time — the scale that Too
-wasteful refers to). Read it from the sources of the developer's policy, under
-the same file rules, and from what the project's documents, such as the README
+people, and what comes in from outside); the data it handles (the kinds and
+ranges of input that come in — formats, values, settings and names — as well
+as personal information, secrets, and what cannot be recovered once lost); and
+its scale (amounts, frequency, and what runs at the same time — the scale that
+Too wasteful refers to). Read it from the sources of the developer's policy,
+under the same file rules, and from what the project's documents, such as the README
 and the docs, state about it; in planning, apply those file rules both to the
 reviewers of the Plan run and to the reviewers the project configures for
 Implement, because the plan carries the usage context to both. In planning, the

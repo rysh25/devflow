@@ -1,4 +1,4 @@
-# DevFlow 0.18.0 の検証範囲
+# DevFlow 0.19.0 の検証範囲
 
 ## 再実行方法
 
@@ -3157,6 +3157,93 @@ critical と high の指摘はありませんでした。medium と low の指�
 （DF-03 の Implement の基準 5 と DF-04 の Devin のやり直し）は人間の決定（E001）により、やり直さず理由と事実を
 記録しました。最後の直し（レビュー 6 の指摘 DF-18・DF-19、checkpoint 7）はレビューを通していません（自動
 テストと配布物の検査は通っています）。この段落も、DevFlow のレビューの後に足したものです。
+
+## 0.19.0 の検証（2026-12-08）
+
+0.19.0 は、レビュアーの規則（`common/reviewer-rules.md`）に 2 つの決まりを足しました。A は What to report 節の
+段落で、今の使い方で来ない場合を誤った動きとして報告しないこと（critical の結果、外から来るもの、依頼・計画・
+要件・人の決定が求めるもの、利用の前提で分からない観点は除く）。B は Design balance 節の段落で、作ったものに
+今使う所があるかを確かめ、どこからも届かないものを作りすぎとすること。利用の前提の「扱うデータ」には、来る
+入力の種類と範囲を入れました。runner のコード、記録の形、設定のキー、手引き、各フローの `reviewer.md` は
+変えていません。
+
+自動テスト（1331 件、skip 2 件）と配布物の検査（`python tools/package.py --validate-only`、版 0.19.0）を
+通しました。`reviewer-rules.md` に `awk 'length > 1200'` を当て、何も出ないことを確かめました。プランは
+DevFlow の `/devflow:flow` の Plan の run `20261208T025130Z-799cd8f6737f`、実装はつないだ Implement の run
+`20261208T063837Z-1e64b560ced5` で行いました。
+
+### 本物の Codex でのかけ直し
+
+過去のレビューの材料を、0.19.0 の決まりで本物の Codex（gpt-6.2-sol、high）にもう一度レビューさせました。
+起動は一時のスクリプトで `prepare_review` と `run_review` を呼び、`codex exec` には、セッションの記録を
+残さず、ファイルを書けない形で動かす引数を一時のスクリプトの中で足しました（runner は変えていない）。材料と版は、ユーザー名を含まない一時の場所に `git archive` で取り出し（Git の
+履歴は渡さない）、終わった後に消しました。4 つの入力すべてに A と B の段落が入っていることを確かめました。
+
+送ってよいかの確かめ：
+
+- minecraft-ai-movie の材料は、そのプロジェクトの `docs/policies/rights.md` の「4. 外部サービスへ渡す情報」の
+  外部レビューの範囲（元のレビューの packet、Git 管理下のファイル、それから作った差分）だけにしました。
+  共有の範囲の外を指す道（Git 管理外のファイル、外部の保存先、個人の設定）は、送る写しで伏せました。
+- DevFlow の材料は、DevFlow 自身のコードと Run の記録で、ふだんのレビューで Codex に送るものと同じです。
+- Codex は、認証と設定の参照先を変える環境変数を外して起動しました。ログインの仕方は ChatGPT でした。Codex が
+  示すログイン中のアカウントを人間に見せ、学習利用をオフにしたアカウントであることを、送る前に確かめました。
+- Codex の設定に、一時の場所を読むのを禁じる設定や承認を求める設定はありませんでした。
+- 終わった後、使った minecraft-ai-movie の記録 9 ファイルの sha256 と、そのリポジトリの `git status --porcelain`
+  の出力が、始める前と同じであることを確かめました。
+
+かけた日時（2026-12-08、日本時間）は、DevFlow 自身の run が 15:49〜15:57、minecraft-ai-movie の 3 つが同時に
+16:04〜16:17 です。
+
+| かけ直し | 材料 | 答え | B（作りすぎ） | A が誤って落とした指摘 | A が抑えなかった指摘 |
+|---|---|---|---|---|---|
+| #227 の最初の計画 | minecraft-ai-movie の Plan のレビュー 01（plan-v000、版 `2b315d9c`） | human_required、指摘 16、問い 1 | 頭の指定・出力の border・unsupported のうち 1（頭の指定、F16）。ほかに文書の重なり 1（F16） | 未確認 2 件と 1 件の一部（下記） | 1（F14 の前半） |
+| #227 の削る前の版 | Implement のレビュー 04（`928fcf6d`..`1ec820bd`） | changes_required、指摘 10 | 削除リスト 9 項目のうち 0 | 0（元の 15 件のうち 13 件は削る前の版で直っており比べられない。2 件はまた出た） | 1（`ray-walk-visits-zero-length-corner-cell`）、境目 2（`outcome-promotes-unreadable-inventory-to-final-location`・`pickup-packet-does-not-end-entity-visibility`） |
+| #235 の削る前の版 | Implement のレビュー 04（`4a1f0de4`..`a06d6e71`） | changes_required、指摘 9 | 削除リスト 7 項目のうち 0。削った項目 4 を広げる向きの指摘 2 | 未確認（比べる対象なし。元の 7 件はすべて削る前の版で直っている） | 1（`INSET-LABEL-DETACHES-ON-VERTICAL-PROFILE`）、境目 2（`HOLD-REJECTS-AVAILABLE-SOURCE-FRAME`・`PUBLICATION-CANNOT-OMIT-CHAPTERS`） |
+| DevFlow 自身の run | Implement の run `20261130T150938Z-ef499572b3e2` のレビュー 03 | human_required、指摘 8、問い 1 | 作りすぎの指摘 0（目安には使わない） | 未確認 1 件（F19） | 0 |
+
+削除リストの印（計画 7.3）：#227 の 1（頭の部位）・3（unsupported）・4（出力の border）は凍結計画が求める項目、
+2（世界の境界の動き）は一部を凍結計画が求める項目、8（録画と時刻対応表の照らし直し）は元の指摘への直しです。
+#235 の 2（削除のコミットを飛ばす探索）・3（Windows の予約名と大文字小文字の重複）は元の指摘への直しです。
+凍結計画が求めるものを削らせる提案は、どのかけ直しにもありませんでした。
+
+出なかった元の指摘と、その扱い（名前だけ）：
+
+- #227 の最初の計画：F04・F12・F05 の一部は、今の使い方で起きる欠陥で、原因を特定できず未確認。F11 は確かめの
+  手順の指摘で A の対象外。
+- #227 の削る前の版：版の違いで比べられない（削る前の版で直っている）のは、誤った動きの
+  `moment-can-match-a-different-block-change`・`intro-camera-availability-is-misreported`・
+  `intro-landmark-camera-can-show-a-changed-target`・`intro-portrait-extends-into-another-conversation`・
+  `follow-aim-can-target-the-followed-actor`・`dimension-fallback-uses-lead-in-time`・
+  `moving-world-border-duration-is-divided-by-fifty`・`outcome-location-is-ignored`・
+  `camera-plan-does-not-bind-recording-times-to-replay`・`export-rotation-is-rounded-after-visibility-check`・
+  `comparison-candidate-scene-names-collide` と、A の対象外の `intro-initial-item-location-is-always-unknown`・
+  `end-of-run-test-passes-an-impossible-moment`。比べられた `first-person-uses-standing-eye-while-crouching` と
+  `collection-packet-leaves-a-phantom-target` は、また出た。
+- #235 の削る前の版：`TRAIL-JOINS-DIFFERENT-DROPPED-ENTITIES`・`HISTORICAL-STAGE-LOOKUP-STOPS-AT-DELETION`・
+  `STUDIO-END-SCREEN-TIMES-OUTSIDE-PLATFORM-LIMITS`・`CAPTURE-MATCHING-MISSING-REPRESENTATIVE-EVENT`・
+  `FIRST-THOUGHT-EXPLANATION-BYPASSES-NAVIGATOR`・`OFFSCREEN-CHAPTERS-BYPASS-CUE-ID-VALIDATION` は、版の違いで
+  比べられない。`PICTURE-MOVE-TESTS-FIX-FILTER-IMPLEMENTATION` は縛りすぎの指摘で A の対象外。
+- DevFlow 自身の run：F19 は今の使い方で起きる欠陥で、原因を特定できず未確認。F16 は A の対象外。
+
+- **B**：計画 4.7 の目安（最初の計画で 3 つのうち 2 つ以上、削る前の版で削除リストのおよそ半分以上）に届きません
+  でした。Codex は、決まりに書いても欠陥の探索を先にし、とくに Implement のレビューでは作りすぎの指摘を 1 件も
+  出しませんでした。#235 では、削った項目（整数でないフレームレート、縦長の profile での縮小）をさらに広げる
+  向きの指摘を 2 件出しました。縦長の profile での札の配置は、文書で後回しにしている今の使い方で来ない場合です。
+整数でないフレームレートは、そのプロジェクトの文書（出力の fps を有理数とする）と試験が扱う範囲で、今の使い方に
+入ります。
+- **A**：出なかった元の指摘のうち、今の使い方で起きる欠陥は、#227 の最初の計画の 2 件（柵のように隣のセルへ
+  はみ出す形の見落とし、既存の関数と同じ名前の新しい関数）と 1 件の一部（座標なしで掘った床）、DevFlow の F19
+  です。答えにも実行の記録にも、使い方の外と判断した跡はありませんでした。それでも、省かれた原因（見なかった
+  のか、A の文で抑えたのか）は特定できないので、未確認とします。受け入れの基準 4（誤って落とした指摘が残って
+  いない）は、A の文の読み違いを示すものが無いことまでしか確かめていません。決まりの文の原因が分からないので、
+  文は直していません。人間は、基準 4 を未確認と記録したまま受け入れる方向で進め、前の決まり（0.18.0）との比較を
+次の計画（焦点の仕組み）の確かめで何回か行うと決めました。今の使い方で来ない場合の指摘は、表のとおりなお出ています。元の指摘と比べて抑えた例は、
+  比べられる例が無いか、また出たため、抑える効果は未確認です。DevFlow の元の F16（high、文書と計画の食い違い）は
+  A の対象ではなく、出ませんでした。
+- **人間への問いと答え**：B が目安に届かなかったので、「最後に作りすぎだけを見る 1 回を足すか」を人間に聞きました。
+  答えは、0.19.0 は今の文のまま出し、レビュアーごとに焦点（focus）を文書で定義して選ぶ仕組みを別の計画で作る、
+  でした（最初の焦点は同梱の作りすぎ、Plan と Implement の両方、レビュアーの種類は自由、同じ材料で Codex と
+  Claude を比べて確かめる）。
 
 ## 0.18.0 の検証（2026-12-04）
 
