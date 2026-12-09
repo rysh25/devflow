@@ -1,7 +1,9 @@
 {
   "schema_version": 1,
+  "max_reviews": 4,
   "review_limit_auto": "continue_accept",
   "review_limit_auto_final": "accept",
+  "review_limit_auto_extra_reviews": 2,
   "reviewers": [
     {"id": "codex", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
      "timeout_seconds": 3600},
@@ -12,7 +14,8 @@
     "interview_auto": "recommended"
   },
   "implement": {
-    "review_limit_auto_extra_reviews": 3,
+    "max_reviews": 2,
+    "review_limit_auto_extra_reviews": 2,
     "reviewers": [
       {"id": "codex", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
        "timeout_seconds": 3600}
