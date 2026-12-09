@@ -8,6 +8,7 @@ import stat
 from typing import NamedTuple
 
 from .errors import DevFlowError
+from .focus import validate_focus
 from .hosts import HOSTS, validate_host
 from .review import TOTAL_REVIEW_CEILING
 from .storage import read_json, writable, writable_text
@@ -16,11 +17,11 @@ from .storage import read_json, writable, writable_text
 REVIEWER_KINDS = frozenset({"codex", "opencode", "claude", "devin"})
 #: The Plan interview modes, for plan.interview_auto and --interview-auto (a Plan setting, not shared).
 INTERVIEW_AUTO_MODES = ("ask", "recommended")
-REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds"})
-REVIEWER_REQUIRED = REVIEWER_FIELDS
+REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds", "focus"})
+REVIEWER_REQUIRED = REVIEWER_FIELDS - {"focus"}
 CONFIG_FILES = ("devflow.config.json", "devflow.config.local.json")
 SHARED_SETTINGS = ("reviewers", "max_reviews", "review_limit_auto", "review_limit_auto_extra_reviews",
-                   "review_limit_auto_final")
+                   "review_limit_auto_final", "focus_directory")
 #: Settings that no longer exist, with the guidance their error gives.
 REMOVED_SETTINGS = {
     "auto_accept_at_review_limit": ("auto_accept_at_review_limit was removed in DevFlow 0.13.0; use review_limit_auto "
@@ -278,4 +279,6 @@ def validate_reviewer(reviewer: object) -> dict:
     timeout = reviewer["timeout_seconds"]
     if type(timeout) is not int or not 5 <= timeout <= 3600:
         raise DevFlowError("timeout_seconds must be an integer between 5 and 3600")
+    if "focus" in reviewer:
+        validate_focus(reviewer["focus"])
     return reviewer

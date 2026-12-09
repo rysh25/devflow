@@ -21,7 +21,8 @@ from devflow_core.common.settings import read_project_settings
 from devflow_core.common.storage import atomic_write_json, digest, file_lock, json_bytes, read_json
 from devflow_core.plan import engine as engine_module
 from devflow_core.plan import config as config_module
-from devflow_core.plan.config import FILENAME_DEFAULT, load_config, publish_name, safe_name
+from devflow_core.common.paths import safe_name
+from devflow_core.plan.config import FILENAME_DEFAULT, load_config, publish_name
 from devflow_core.plan.engine import Engine
 from devflow_core.plan.review import validate_review
 from devflow_core.workflows import WORKFLOWS

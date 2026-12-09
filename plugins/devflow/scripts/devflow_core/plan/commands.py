@@ -18,7 +18,7 @@ def doctor(engine, args, run_id, session) -> dict:
     report.update(reviewers=reviewers, reviewer_cwd=str(engine.project),
                   ready=report["ready"] and all(item["ready"] for item in reviewers))
     errors = python_errors()
-    checks = engine.workflow.doctor(engine.project, report["config"], host=engine.host)
+    checks = engine.workflow.doctor(engine.project, report["config"], host=engine.host, frozen=bool(run_id))
     warnings = checks["warnings"]
     if host_profile(engine.host).interview == "conversation_api":
         owner = engine.store.read(run_id) if run_id else None

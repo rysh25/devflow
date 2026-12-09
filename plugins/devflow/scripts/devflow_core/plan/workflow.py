@@ -65,6 +65,8 @@ class PlanWorkflow(Workflow):
         startup = parse_start(public_command(prompt, host)[1], "plan")
         request = startup.body
         config = validate_config(apply_startup(project_config, startup))
+        from ..common.focus import resolve
+        focus = resolve(project, config)
         fields = {
             "status": "interview", "review_count": 0, "review_limit": config["max_reviews"],
             "plan_version": None, "plan_hash": None,
@@ -78,6 +80,7 @@ class PlanWorkflow(Workflow):
             "request.json": json_bytes({"schema_version": 1, "raw_prompt": prompt, "request": request,
                                         "source": host + " UserPromptSubmit", "session_id": payload["session_id"]}),
             "config.json": json_bytes(config),
+            **focus,
         }
         return fields, artifacts
 
@@ -155,9 +158,12 @@ class PlanWorkflow(Workflow):
         from .config import load_config
         return load_config(documents, self)
 
-    def doctor(self, project: Path, config: dict, *, host: str) -> dict:
+    def doctor(self, project: Path, config: dict, *, host: str, frozen: bool = False) -> dict:
         from .interview import inspect_interview_skill
         from ..common.hosts.codex import diagnose_conversation
+        if not frozen:
+            from ..common.focus import resolve
+            resolve(project, config)
         inspection = inspect_interview_skill(project, config["grill_skill"], host=host)
         return {"interview_skill": inspection, "ready": inspection["static_ready"],
                 **({"conversation_api": diagnose_conversation(project)}
