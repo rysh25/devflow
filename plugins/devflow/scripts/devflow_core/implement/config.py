@@ -2,6 +2,7 @@
 from __future__ import annotations
 import copy
 from ..common.errors import DevFlowError
+from ..common.focus import validate_directory
 from ..common.review import check_limit_auto, validate_limit
 from ..common.settings import SettingsDocument, load_workflow_config, validate_reviewer_list, validate_reviewers
 from .checks import validate_checks
@@ -41,7 +42,7 @@ def validate_stage(value: dict) -> dict:
 def _validate(value: dict, *, match_reviewer_limit: bool) -> dict:
     fields = {"schema_version", "max_reviews", "max_check_attempts", "max_plan_bytes", "snapshot",
               "reviewers", "checks", "review_limit_auto", "review_limit_auto_extra_reviews",
-              "review_limit_auto_final", BINARY_CHANGES_KEY}
+              "review_limit_auto_final", "focus_directory", BINARY_CHANGES_KEY}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get("schema_version")) is not int or value.get("schema_version") != 1):
         raise DevFlowError("Invalid configuration fields or schema_version; compare config/defaults.json")
@@ -49,6 +50,7 @@ def _validate(value: dict, *, match_reviewer_limit: bool) -> dict:
     validate_limit(value["max_reviews"])
     _integer(value["max_check_attempts"], 1, 10, "max_check_attempts")
     binary_changes_mode(value)
+    validate_directory(value["focus_directory"])
     _integer(value["max_plan_bytes"], 1024, 8 * 1024 * 1024, "max_plan_bytes")
     snapshot = value["snapshot"]
     if not isinstance(snapshot, dict):

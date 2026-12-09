@@ -18,6 +18,7 @@ from ..common.review import (LIMIT_AUTO_EXTRA_KEY, LIMIT_AUTO_FINAL_KEY, LIMIT_A
                              serious_findings_text)
 from ..common.reviewers import preflight, prepare_review, recorded_cli_version, review_tokens, run_review
 from ..common.engine import RunEngine
+from ..common.focus import texts as focus_texts
 from ..common.runs import RUNNER_WAIT, TERMINAL, ensure_data_root, open_escalation
 from ..common.sessions import approval_evidence
 from ..common import summary
@@ -367,7 +368,8 @@ class Engine(RunEngine):
             packet = self._packet(state, number, provider)
             process_dir = self._run(run_id) / "review-processes" / f"{number:02d}"
             prepared = prepare_review(provider, packet, process_dir, self.resources / "review.schema.json",
-                                      self.resources / "reviewer.md", cwd=self.project, probe=probe)
+                                      self.resources / "reviewer.md", cwd=self.project, probe=probe,
+                                      focus=focus_texts(self.store, state, provider))
             self._artifact(state, f"{relative_dir}/packet.md", packet)
             state["review_count"] = number
             return number, state["plan_hash"], provider["id"], {"dir": relative_dir, "prepared": prepared}

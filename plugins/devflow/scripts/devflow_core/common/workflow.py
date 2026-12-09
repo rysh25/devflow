@@ -179,7 +179,7 @@ class Workflow:
     def load_config(self, documents: tuple[SettingsDocument, ...]) -> dict:
         raise NotImplementedError
 
-    def doctor(self, project: Path, config: dict, *, host: str) -> dict:
+    def doctor(self, project: Path, config: dict, *, host: str, frozen: bool = False) -> dict:
         return {}
 
     def engine(self, project: Path, session: str | None = None, *, host: str):

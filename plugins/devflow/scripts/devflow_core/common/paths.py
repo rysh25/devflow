@@ -15,6 +15,16 @@ PLUGIN_ROOT = PACKAGE_ROOT.parents[1]
 #: What marks a project root.
 PROJECT_MARKERS = (".devflow", "devflow.config.json", "devflow.config.local.json", ".git")
 _MSYS_DRIVE = re.compile(r"/([A-Za-z])(?=/|\Z)")
+_RESERVED = {".git", ".devflow", ".claude", ".codex", ".opencode", ".agents"}
+_WINDOWS = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def safe_name(part: str) -> bool:
+    """A portable path component: never a drive, shell expression, traversal, or a
+    control/configuration directory."""
+    return bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part)
+                and not part.endswith(".") and part.casefold() not in _RESERVED
+                and part.split(".", 1)[0].upper() not in _WINDOWS)
 
 
 def path_key(path) -> str:
