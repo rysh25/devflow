@@ -3167,7 +3167,7 @@ critical と high の指摘はありませんでした。medium と low の指�
 `common/design-balance.md` に移し、すべてのレビュアーへの入力を、規則、共通の観点、焦点の順にしました。run の形式は
 12 です。
 
-自動テスト（1264 件、skip 2 件）と配布物の検査（`python tools/package.py --validate-only`、版 0.21.0）を
+自動テスト（1265 件、skip 2 件）と配布物の検査（`python tools/package.py --validate-only`、版 0.21.0）を
 通しました。プランは DevFlow の `/devflow:flow` の Plan の run `20261209T165438Z-544243f0e6f0`、実装は
 つないだ Implement の run `20261210T095622Z-bf6a2412f98f` で行いました。
 

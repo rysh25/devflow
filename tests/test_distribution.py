@@ -555,6 +555,28 @@ class DistributionTests(unittest.TestCase):
             with self.subTest(path=relative):
                 self.assertEqual(found, [])
 
+    def test_the_review_limit_settings_removed_in_0_21_0_leave_no_names(self):
+        # Only the removed-setting errors (with their test), the old runner fixture, the
+        # README's version notes and the validation history may name them.
+        removed = re.compile(r"max_reviews|max-reviews|review_limit_auto|limit-auto|limit_auto|auto_continue_fits"
+                             r"|serious_findings")
+        allowed = {"plugins/devflow/scripts/devflow_core/common/settings.py", "tests/common/test_common.py",
+                   "tests/fixtures/devflow_0_7_3.json", "tests/test_distribution.py", "docs/validation.md"}
+        names = release_files()
+        if names is None:
+            self.skipTest("not a Git checkout")
+        for name in names:
+            path = ROOT / name
+            if name in allowed or path.suffix not in {".py", ".md", ".json", ".yml"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            headings = [(m.start(), m.group(0)) for m in re.finditer(r"(?m)^## .*$", text)]
+            found = [match.group(0) for match in removed.finditer(text)
+                     if not (name == "README.md" and next((heading for at, heading in reversed(headings)
+                                                            if at < match.start()), "").startswith("## 0."))]
+            with self.subTest(path=name):
+                self.assertEqual(found, [])
+
     def test_hooks_that_block_or_run_for_every_tool_are_rejected(self):
         # Hooks only record and add context: they never block, and the tool hooks
         # run only for AskUserQuestion.
