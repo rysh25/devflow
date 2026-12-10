@@ -1,24 +1,25 @@
 {
   "schema_version": 1,
-  "max_reviews": 4,
-  "review_limit_auto": "continue_accept",
-  "review_limit_auto_final": "accept",
-  "review_limit_auto_extra_reviews": 2,
+  "review_rounds": 2,
+  "rounds_end_when": "no_critical_high",
+  "on_review_limit": "accept",
   "reviewers": [
     {"id": "codex", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
      "timeout_seconds": 3600},
     {"id": "opencode", "kind": "opencode", "command": ["opencode"], "model": "opencode-go/deepseek-v4.1-flash",
-     "effort": "high", "timeout_seconds": 3600}
+     "effort": "high", "timeout_seconds": 3600},
+    {"id": "codex-too-much", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
+     "timeout_seconds": 3600, "focus": ["too_much"], "when": "end"}
   ],
   "plan": {
     "interview_auto": "recommended"
   },
   "implement": {
-    "max_reviews": 2,
-    "review_limit_auto_extra_reviews": 2,
     "reviewers": [
       {"id": "codex", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
-       "timeout_seconds": 3600}
+       "timeout_seconds": 3600},
+      {"id": "codex-too-much", "kind": "codex", "command": ["codex"], "model": "gpt-6.2-sol", "effort": "high",
+       "timeout_seconds": 3600, "focus": ["too_much"], "when": "end"}
     ],
     "checks": [
       {"id": "tests", "argv": ["python3", "tools/test_all.py", "--quiet"],

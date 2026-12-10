@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 from ..common.errors import DevFlowError
 from ..common.focus import validate_directory
-from ..common.review import check_limit_auto, validate_limit
+from ..common.review import check_rounds
 from ..common.settings import SettingsDocument, load_workflow_config, validate_reviewer_list, validate_reviewers
 from .checks import validate_checks
 from .snapshot import validate_patterns
@@ -34,20 +34,18 @@ def validate_config(value: dict) -> dict:
 
 
 def validate_stage(value: dict) -> dict:
-    """Every ``validate_config`` check but the reviewer-count/review-limit match,
+    """Every ``validate_config`` check but the reviewer-count/review-rounds match,
     which applies to a document's effective value, not mid-layer combinations."""
     return _validate(value, match_reviewer_limit=False)
 
 
 def _validate(value: dict, *, match_reviewer_limit: bool) -> dict:
-    fields = {"schema_version", "max_reviews", "max_check_attempts", "max_plan_bytes", "snapshot",
-              "reviewers", "checks", "review_limit_auto", "review_limit_auto_extra_reviews",
-              "review_limit_auto_final", "focus_directory", BINARY_CHANGES_KEY}
+    fields = {"schema_version", "review_rounds", "rounds_end_when", "on_review_limit", "max_check_attempts",
+              "max_plan_bytes", "snapshot", "reviewers", "checks", "focus_directory", BINARY_CHANGES_KEY}
     if (not isinstance(value, dict) or set(value) != fields
             or type(value.get("schema_version")) is not int or value.get("schema_version") != 1):
         raise DevFlowError("Invalid configuration fields or schema_version; compare config/defaults.json")
-    check_limit_auto(value, combination=match_reviewer_limit)
-    validate_limit(value["max_reviews"])
+    check_rounds(value)
     _integer(value["max_check_attempts"], 1, 10, "max_check_attempts")
     binary_changes_mode(value)
     validate_directory(value["focus_directory"])
@@ -70,7 +68,7 @@ def _validate(value: dict, *, match_reviewer_limit: bool) -> dict:
         raise DevFlowError("At least one snapshot include pattern is required")
     _integer(snapshot["max_packet_bytes"], 1024, 16 * 1024 * 1024, "snapshot.max_packet_bytes")
     if match_reviewer_limit:
-        validate_reviewers(value["reviewers"], value["max_reviews"])
+        validate_reviewers(value["reviewers"], value["review_rounds"])
     else:
         validate_reviewer_list(value["reviewers"])
     validate_checks(value["checks"])

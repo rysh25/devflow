@@ -1,9 +1,8 @@
 {
   "schema_version": 1,
-  "max_reviews": 6,
-  "review_limit_auto": "ask",
-  "review_limit_auto_extra_reviews": 6,
-  "review_limit_auto_final": "ask",
+  "review_rounds": 3,
+  "rounds_end_when": "approved",
+  "on_review_limit": "ask",
   "focus_directory": null,
   "max_check_attempts": 3,
   "binary_changes": "warn",

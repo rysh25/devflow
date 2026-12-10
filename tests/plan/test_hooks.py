@@ -66,6 +66,9 @@ class PlanHookFixture(unittest.TestCase):
         with self.store.lock(self.run_id):
             state = self.store.load(self.run_id)
             state["status"] = status
+            # An ending status comes with how the rounds ended (here before any review).
+            reason = {"completed": "approved", "accepted": "accepted"}.get(status)
+            state["rounds_end"] = reason and {"reason": reason, "review_count": 0, "version": "fixture"}
             self.store.save(state)
 
     def assertNotAccepted(self, result, reason=""):

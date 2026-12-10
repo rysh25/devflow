@@ -521,8 +521,8 @@ class RunFormatTests(RuntimeFixture):
         self.engine("plan").cancel(identifier)
         path = self.run_dir("plan", identifier) / "state.json"
         good = read_json(path)
-        for config in ("broken", {}, {"max_reviews": 6}, dict(good["config"], reviewers=[]),
-                       dict(good["config"], max_reviews=True)):
+        for config in ("broken", {}, {"review_rounds": 3}, dict(good["config"], reviewers=[]),
+                       dict(good["config"], review_rounds=True)):
             with self.subTest(config=config):
                 atomic_json(path, dict(good, config=config))
                 listed = runtime.status(self.project, "other-session", None, host="claude")["runs"]
@@ -603,22 +603,22 @@ class RunFormatTests(RuntimeFixture):
                     self.engine("plan").cancel(current)
                     self.assertTrue(self.run_dir(flow, identifier).exists())
 
-    def test_format_10_runs_of_0_12_are_unsupported_with_their_recorded_host(self):
-        # 0.8.x–0.12.x wrote format 10 with its owner host; a 0.12.15 frozen config
-        # still holds auto_accept_at_review_limit, and some ended auto_accepted.
-        config = {"max_reviews": 6, "auto_accept_at_review_limit": False}
-        for number, (flow, host, status) in enumerate((("plan", "claude", "auto_accepted"),
-                                                       ("plan", "codex", "reviewing"),
-                                                       ("implement", "devin", "auto_accepted"),
-                                                       ("implement", "claude", "ready_review"))):
-            with self.subTest(flow=flow, host=host, status=status):
-                identifier = f"20261101T12345{number}Z-c23456abcdef"
-                self.raw_run(flow, identifier, status=status, schema_version=10, owner_host=host,
+    def test_format_10_and_11_runs_are_unsupported_with_their_recorded_host(self):
+        # 0.8.x–0.12.x wrote format 10 and 0.13.x–0.20.x format 11, with the owner host;
+        # their frozen configs hold settings that no longer exist, and some ended auto_accepted.
+        config = {"auto_accept_at_review_limit": False}
+        cases = [(version, release, *case) for version, release in ((10, "0.8.x–0.12.x"), (11, "0.13.x–0.20.x"))
+                 for case in (("plan", "claude", "auto_accepted"), ("plan", "codex", "reviewing"),
+                              ("implement", "devin", "auto_accepted"), ("implement", "claude", "ready_review"))]
+        for number, (version, release, flow, host, status) in enumerate(cases):
+            with self.subTest(version=version, flow=flow, host=host, status=status):
+                identifier = f"20261101T1234{number:02}Z-c23456abcdef"
+                self.raw_run(flow, identifier, status=status, schema_version=version, owner_host=host,
                              owner_session="old-session", config=config)
                 before = (self.run_dir(flow, identifier) / "state.json").read_bytes()
                 info = RunStore(self.project, WORKFLOWS[flow], host="claude").inspect(identifier)
-                self.assertEqual((info.format, info.schema_version), ("unsupported", 10))
-                message = "Started with DevFlow 0.8.x–0.12.x; this version cannot continue it"
+                self.assertEqual((info.format, info.schema_version), ("unsupported", version))
+                message = f"Started with DevFlow {release}; this version cannot continue it"
                 selected = runtime.status(self.project, None, identifier, host="claude")
                 self.assertEqual((selected["format"], selected["owner_host"], selected["status"],
                                   selected["message"]), ("unsupported", host, status, message))
@@ -628,9 +628,9 @@ class RunFormatTests(RuntimeFixture):
                                  ("unsupported", host, message))
                 code, output, _ = self.invoke("--run", identifier, flow, "status")
                 self.assertEqual(code, 2)
-                self.assertIn("0.8.x–0.12.x", json.loads(output)["message"])
+                self.assertIn(release, json.loads(output)["message"])
                 self.assert_not_accepted(self.prompt("/devflow:resume " + identifier),
-                                         f"Run {identifier} was started with DevFlow 0.8.x–0.12.x")
+                                         f"Run {identifier} was started with DevFlow {release}")
                 # It never blocks a new start of either flow (an unfinished Implement run
                 # in the same workspace included), and nothing above rewrote it.
                 current = self.plan_start(session=f"new-{number}")
@@ -759,8 +759,8 @@ class InterruptionTests(RuntimeFixture):
         self.assertEqual(self.record()["run"], {"flow": "plan", "run_id": pending["run_id"]})
 
     def test_failed_in_hook_creation_clears_its_pending_start(self):
-        atomic_json(self.project / "devflow.config.json", {"schema_version": 1, "plan": {"max_reviews": 100}})
-        self.assert_not_accepted(self.prompt("/devflow:plan Request with an invalid configuration"), "max_reviews")
+        atomic_json(self.project / "devflow.config.json", {"schema_version": 1, "plan": {"review_rounds": 0}})
+        self.assert_not_accepted(self.prompt("/devflow:plan Request with an invalid configuration"), "review_rounds")
         self.assertIsNone(self.record())
 
     def test_start_killed_before_creation_is_abandoned_on_the_next_prompt(self):
@@ -1467,8 +1467,8 @@ class FlowStartTests(RuntimeFixture):
         self.assertIs(engine.status(run_id)["continues_to_implement"], True)
 
     def test_startup_options_of_flow_apply_to_plan(self):
-        run_id = self.flow_run("/devflow:flow --max-reviews 2 -- 依頼")
-        self.assertEqual(read_json(self.run_dir("plan", run_id) / "config.json")["max_reviews"], 2)
+        run_id = self.flow_run("/devflow:flow --review-rounds 2 -- 依頼")
+        self.assertEqual(read_json(self.run_dir("plan", run_id) / "config.json")["review_rounds"], 2)
         self.assertEqual(read_json(self.run_dir("plan", run_id) / "request.json")["request"], "依頼")
 
     def test_the_interview_mode_of_flow_applies_to_plan(self):
@@ -1505,7 +1505,7 @@ class FlowStartTests(RuntimeFixture):
 class ChainedStartTests(PlanRunFixture):
     """``implement start --from-plan``: a flow's Implement run, chained from its Plan run (plan 4.4)."""
     BEFORE, AFTER = "2026-11-28T00:00:00+00:00", "2026-11-28T00:00:01+00:00"
-    FLOW = ("/devflow:flow --reviewer codex flow-model low --reviewer opencode flow-model low --max-reviews 2 "
+    FLOW = ("/devflow:flow --reviewer codex flow-model low --reviewer opencode flow-model low --review-rounds 1 "
             "-- 移行計画を作る。")
 
     def setUp(self):
@@ -1525,7 +1525,7 @@ class ChainedStartTests(PlanRunFixture):
     def ended(self, status="completed", request=None, publish=True):
         """A Plan run ended ``status`` one second after its last prompt (published unless told not to)."""
         if status == "auto_accepted":
-            self.settings({"review_limit_auto": "continue_accept"})
+            self.settings({"on_review_limit": "accept"})
         self.ready(request=request or self.FLOW)
         if status == "completed":
             self.submit(review_value())
@@ -1534,13 +1534,13 @@ class ChainedStartTests(PlanRunFixture):
         else:
             for _ in range(2):
                 self.reflect(self.submit(review_value("changes_required")))
-            self.assertEqual(self.ask_at_limit()["status"], "awaiting_human")
-            self.time = self.AFTER
             if status == "accepted":
+                self.assertEqual(self.ask_at_limit()["status"], "awaiting_human")
+                self.time = self.AFTER
                 self.at_limit("accept")
             else:
-                self.engine.limit_auto(self.run_id, self.engine.status(self.run_id)["escalation"]["id"], "accept",
-                                       self.draft("recommendation.md", "Recommendation: accept."), self.session)
+                self.time = self.AFTER
+                self.ask_at_limit()  # on_review_limit accept ends the run without a reviewer or a question
         self.assertEqual(self.engine.status(self.run_id)["status"], status)
         if publish:
             self.engine.publish(self.run_id)
@@ -1589,7 +1589,7 @@ class ChainedStartTests(PlanRunFixture):
         atomic_json(self.project / ".devflow" / "runs" / "implement" / "20261101T123450Z-c23456abcdef" / "state.json",
                     {"schema_version": 10, "flow": "implement", "run_id": "20261101T123450Z-c23456abcdef",
                      "status": "ready_review", "project": str(self.project), "owner_host": "claude",
-                     "owner_session": "old-session", "config": {"max_reviews": 6}})
+                     "owner_session": "old-session", "config": {"review_rounds": 3}})
         # An ordinary prompt after the end (a background completion notice) only releases the binding.
         self.hook(self.event(prompt="Background command finished."))
         store = runtime.stores(self.project, host="claude")
@@ -1616,9 +1616,9 @@ class ChainedStartTests(PlanRunFixture):
         self.assertIsNone(self.pending())
         # The flow's startup options are Plan's: Implement uses the project settings.
         expected = WORKFLOWS["implement"].load_config(read_project_settings(self.project, "claude", WORKFLOWS))
-        self.assertEqual((started["config"]["max_reviews"], started["config"]["reviewers"]),
-                         (expected["max_reviews"], expected["reviewers"]))
-        self.assertEqual(started["config"]["max_reviews"], 6)
+        self.assertEqual((started["config"]["review_rounds"], started["config"]["reviewers"]),
+                         (expected["review_rounds"], expected["reviewers"]))
+        self.assertEqual(started["config"]["review_rounds"], 3)
         self.assertNotIn("existing_changes", started)  # files mode: no Git status
         engine = WORKFLOWS["implement"].engine(self.project, host="claude")
         markdown = engine.cancel(started["run_id"], self.session, "test")["review_summary_markdown"]
@@ -1634,7 +1634,7 @@ class ChainedStartTests(PlanRunFixture):
 
     def test_a_recommended_flow_plan_chains_with_the_project_settings(self):
         # --interview-auto is Plan's: the chained start never parses the flow's options.
-        self.FLOW = self.FLOW.replace("--max-reviews 2 ", "--max-reviews 2 --interview-auto recommended ")
+        self.FLOW = self.FLOW.replace("--review-rounds 1 ", "--review-rounds 1 --interview-auto recommended ")
         self.seal = lambda: self.engine.seal(self.run_id, self.draft("decisions.json", {
             "summary": "s", "decisions": ["Plan only."], "constraints": [], "open_questions": [],
             "auto_decisions": []}))
@@ -1697,7 +1697,7 @@ class ChainedStartTests(PlanRunFixture):
         self.hook(self.event(prompt="next"))
         self.ready(request=self.FLOW + " 2")
         stored = read_json(self.run / "state.json")
-        atomic_json(self.run / "state.json", dict(stored, review_count=98, review_limit=98))
+        atomic_json(self.run / "state.json", dict(stored, review_count=98, review_rounds=49))
         self.assertEqual(self.ask_at_limit()["status"], "exhausted")
         self.assertRefused("ended exhausted")
 
@@ -1849,54 +1849,6 @@ class ChainedStartTests(PlanRunFixture):
         with target, self.assertRaisesRegex(OSError, "simulated stop"):
             self.start_chained()
 
-    def test_a_rejoined_run_waiting_at_its_review_limit_keeps_both_next_steps(self):
-        # The chained Implement run reaches its own review limit question (continue_accept) for real.
-        atomic_json(self.project / "devflow.config.json", {"schema_version": 1, "plan": {}, "implement": {
-            "snapshot": {"mode": "files"}, "max_reviews": 2, "review_limit_auto": "continue_accept",
-            "checks": [{"id": "verify", "argv": [sys.executable, "-c", "pass"], "timeout_seconds": 10,
-                        "required": True}]}})
-        self.ended()
-        started = self.start_chained()
-        created, draft = started["run_id"], Path(started["draft_dir"])
-        engine = WORKFLOWS["implement"].engine(self.project, host="claude")
-
-        def respond(prepared, validate):
-            snapshot = json.loads(prepared.packet)["snapshot_id"]
-            finding = {"id": "F1", "severity": "medium", "category": "correctness", "file": "module.py",
-                       "line_start": 1, "line_end": 1, "evidence": "VALUE needs a regression correction.",
-                       "recommendation": "Correct VALUE.", "requires_human": False}
-            return {"review": validate({"schema_version": 1, "snapshot_id": snapshot, "verdict": "changes_required",
-                                        "summary": "Offline test review.", "findings": [finding], "questions": []}),
-                    "activity": dict(ACTIVITY)}
-
-        def ready(value):
-            (self.project / "module.py").write_text(f"VALUE = {value}\n", encoding="utf-8")
-            (draft / "summary.md").write_text("Implemented VALUE.\n", encoding="utf-8")
-            self.assertEqual(engine.checkpoint(created, self.session, draft / "summary.md")["status"], "ready_check")
-            self.assertEqual(engine.check(created, self.session)["status"], "ready_review")
-
-        available = {"available": True, "offline_probe": True}
-        with patch("devflow_core.implement.engine.preflight", return_value=available), \
-                patch("devflow_core.implement.engine.run_review", side_effect=respond):
-            ready(1)
-            for number in (1, 2):
-                reviewed = engine.review(created, self.session)
-                self.assertEqual(reviewed["status"], "needs_revision", reviewed.get("last_error"))
-                atomic_json(draft / "decisions.json", {"review_number": number, "summary": "Handled.", "decisions": [
-                    {"finding_id": "F1", "action": "accept", "reason": "Confirmed by reading the code."}]})
-                engine.reflect(created, self.session, draft / "decisions.json")
-                ready(number + 1)
-            asked = engine.review(created, self.session)
-        self.assertEqual((asked["status"], asked["escalation"]["detail"]["kind"]), ("awaiting_human", "review_budget"))
-        limit_step = engine.status(created)["next_step"]
-        self.assertIn('review_limit_auto is "continue_accept"', limit_step)
-        again = self.start_chained()
-        self.assertEqual((again["run_id"], again["already_started"], again["status"]),
-                         (created, True, "awaiting_human"))
-        self.assertEqual(next(iter(again)), "next_step")
-        self.assertEqual(again["next_step"], runtime.CHAINED_NEXT_STEP.format(run_id=created) + " " + limit_step)
-        engine.cancel(created, self.session, "test")
-
     def test_a_manual_start_has_no_next_step(self):
         self.ended()
         self.hook(self.event(prompt="/devflow:implement docs/plans/manual.md"))
@@ -1966,7 +1918,7 @@ class ChainedStartTests(PlanRunFixture):
                              "implement", "doctor"])
         self.assertEqual(code, 0, out.getvalue())
         report = json.loads(out.getvalue())
-        self.assertEqual((report["configuration_source"], report["config"]["max_reviews"]), ("project_settings", 6))
+        self.assertEqual((report["configuration_source"], report["config"]["review_rounds"]), ("project_settings", 3))
         self.hook(self.event(prompt="next"))
         self.assertIsNone(self.pending())
         self.assertEqual(self.implement_runs(), [])

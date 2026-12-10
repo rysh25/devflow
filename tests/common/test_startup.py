@@ -61,44 +61,60 @@ class StartupTests(unittest.TestCase):
         same = apply_startup(self.config(), parse_start('--reviewer claude opus high --reviewer claude sonnet low -- request'))
         self.assertEqual([r['id'] for r in same['reviewers']], ['claude', 'claude-2'])
 
-    def test_max_reviews_option_is_parsed_in_any_order(self):
-        for raw in ('--max-reviews 4 -- 依頼  ', '--max-reviews 4 --reviewer codex m high -- 依頼  ',
-                    '--reviewer codex m high --max-reviews 4 -- 依頼  '):
+    def test_review_rounds_option_is_parsed_in_any_order(self):
+        for raw in ('--review-rounds 4 -- 依頼  ', '--review-rounds 4 --reviewer codex m high -- 依頼  ',
+                    '--reviewer codex m high --review-rounds 4 -- 依頼  '):
             with self.subTest(raw=raw):
                 parsed = parse_start(raw)
-                self.assertEqual((parsed.max_reviews, parsed.body), (4, '依頼  '))
-        self.assertIsNone(parse_start('--reviewer codex m high -- request').max_reviews)
+                self.assertEqual((parsed.review_rounds, parsed.body), (4, '依頼  '))
+        self.assertIsNone(parse_start('--reviewer codex m high -- request').review_rounds)
         for value in ('1', '9', '10', '99'):
-            self.assertEqual(parse_start(f'--max-reviews {value} -- request').max_reviews, int(value))
+            self.assertEqual(parse_start(f'--review-rounds {value} -- request').review_rounds, int(value))
 
-    def test_invalid_max_reviews_are_errors(self):
-        for raw in ('--max-reviews 0 -- r', '--max-reviews 100 -- r', '--max-reviews 04 -- r', '--max-reviews +4 -- r',
-                    '--max-reviews 4.0 -- r', '--max-reviews \uff14 -- r', '--max-reviews -- r', '--max-reviews x -- r',
-                    '--max-reviews 2 --max-reviews 3 -- r', '--max-review 4 -- r', '--max 4 -- r'):
+    def test_invalid_review_rounds_are_errors(self):
+        for raw in ('--review-rounds 0 -- r', '--review-rounds 100 -- r', '--review-rounds 04 -- r',
+                    '--review-rounds +4 -- r', '--review-rounds 4.0 -- r', '--review-rounds \uff14 -- r',
+                    '--review-rounds -- r', '--review-rounds x -- r', '--review-rounds 2 --review-rounds 3 -- r',
+                    '--review-round 4 -- r', '--rounds 4 -- r'):
             with self.subTest(raw=raw), self.assertRaises(DevFlowError):
                 parse_start(raw)
 
-    def test_max_reviews_option_sets_the_limit_and_is_checked_against_the_reviewers(self):
+    def test_review_rounds_option_sets_the_rounds_and_is_checked_against_the_reviewers(self):
         config = self.config()
         original = copy.deepcopy(config)
-        result = apply_startup(config, parse_start('--max-reviews 1 --reviewer codex m high -- request'))
-        self.assertEqual((result['max_reviews'], [r['id'] for r in result['reviewers']]), (1, ['codex']))
-        self.assertEqual(apply_startup(config, parse_start('--max-reviews 9 -- request'))['max_reviews'], 9)
+        result = apply_startup(config, parse_start('--review-rounds 1 --reviewer codex m high -- request'))
+        self.assertEqual((result['review_rounds'], [r['id'] for r in result['reviewers']]), (1, ['codex']))
+        self.assertEqual(apply_startup(config, parse_start('--review-rounds 9 -- request'))['review_rounds'], 9)
         self.assertEqual(config, original)
-        # The default two reviewers need at least two reviews; three reviewers need three.
-        with self.assertRaisesRegex(DevFlowError, 'one reviewer up to max_reviews'):
-            apply_startup(config, parse_start('--max-reviews 1 -- request'))
-        with self.assertRaisesRegex(DevFlowError, 'one reviewer up to max_reviews'):
-            apply_startup(config, parse_start('--max-reviews 2 --reviewer codex a high --reviewer claude b high '
-                                              '--reviewer devin c high -- request'))
+        # The default two reviewers fit 49 rounds (98 reviews) but not 50.
+        self.assertEqual(apply_startup(config, parse_start('--review-rounds 49 -- request'))['review_rounds'], 49)
+        with self.assertRaisesRegex(DevFlowError, 'must be at most 99'):
+            apply_startup(config, parse_start('--review-rounds 50 -- request'))
+
+    def test_replacement_reviewers_keep_the_end_stage_reviewers(self):
+        config = self.config()
+        every = {**copy.deepcopy(config['reviewers'][0]), 'id': 'main', 'command': ['codex-every']}
+        end = {**copy.deepcopy(config['reviewers'][0]), 'id': 'codex', 'command': ['codex-final'], 'when': 'end'}
+        config['reviewers'] = [every, end]
+        result = apply_startup(config, parse_start('--reviewer codex m high --reviewer claude opus high -- request'))
+        # --reviewer replaces the every-round reviewers only; the replacement takes the every-round
+        # reviewer's command, its ID skips the end-stage one's, and the end stage stays as it was.
+        self.assertEqual([(r['id'], r['command'], r.get('when', 'every_round')) for r in result['reviewers']],
+                         [('codex-2', ['codex-every'], 'every_round'), ('claude', ['claude'], 'every_round'),
+                          ('codex', ['codex-final'], 'end')])
+        self.assertEqual(result['reviewers'][-1], end)
+        # The end stage counts toward the ceiling: 98 rounds of one reviewer and one end review fit.
+        self.assertEqual(apply_startup(config, parse_start('--review-rounds 98 -- request'))['review_rounds'], 98)
+        with self.assertRaisesRegex(DevFlowError, 'must be at most 99'):
+            apply_startup(config, parse_start('--review-rounds 99 -- request'))
 
     def test_interview_auto_option_is_parsed_in_any_order_and_overrides_the_setting(self):
-        for raw in ('--interview-auto recommended -- 依頼', '--interview-auto recommended --max-reviews 4 -- 依頼',
+        for raw in ('--interview-auto recommended -- 依頼', '--interview-auto recommended --review-rounds 4 -- 依頼',
                     '--reviewer codex m high --interview-auto recommended -- 依頼'):
             with self.subTest(raw=raw):
                 parsed = parse_start(raw)
                 self.assertEqual((parsed.interview_auto, parsed.body), ('recommended', '依頼'))
-        self.assertIsNone(parse_start('--max-reviews 4 -- request').interview_auto)
+        self.assertIsNone(parse_start('--review-rounds 4 -- request').interview_auto)
         config = self.config()
         self.assertEqual(config['interview_auto'], 'ask')
         result = apply_startup(config, parse_start('--interview-auto recommended -- request'))
@@ -124,7 +140,7 @@ class StartupTests(unittest.TestCase):
                 parse_start(raw, 'implement')
         with self.assertRaisesRegex(DevFlowError, 'expected one argument'):
             parse_start('--interview-auto -- request', 'plan')
-        self.assertEqual(parse_start('--max-reviews 4 -- plan.md', 'implement').max_reviews, 4)
+        self.assertEqual(parse_start('--review-rounds 4 -- plan.md', 'implement').review_rounds, 4)
 
     def test_host_operation_detection_is_explicit_and_retains_tail(self):
         for host, prefix in (('claude', '/'), ('codex', '$')):

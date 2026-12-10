@@ -13,7 +13,7 @@ from ..common.errors import DevFlowError
 from ..common.focus import validate_directory
 from ..common.paths import safe_name
 from .interview import INTERVIEW_NAME_PATTERN, inspect_interview_skill
-from ..common.review import check_limit_auto, validate_limit
+from ..common.review import check_rounds
 from ..common.settings import INTERVIEW_AUTO_MODES, SettingsDocument, load_workflow_config, validate_reviewer_list, validate_reviewers
 
 
@@ -56,26 +56,24 @@ def validate_config(config: dict) -> dict:
 
 
 def validate_stage(config: dict) -> dict:
-    """Every ``validate_config`` check but the reviewer-count/review-limit match,
+    """Every ``validate_config`` check but the reviewer-count/review-rounds match,
     which applies to a document's effective value, not mid-layer combinations."""
     return _validate(config, match_reviewer_limit=False)
 
 
 def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
-    expected = {"schema_version", "grill_skill", "max_reviews", "max_packet_bytes", "reviewers", "publish",
-                "review_limit_auto", "review_limit_auto_extra_reviews", "review_limit_auto_final",
-                "focus_directory", INTERVIEW_AUTO_KEY}
+    expected = {"schema_version", "grill_skill", "review_rounds", "rounds_end_when", "on_review_limit",
+                "max_packet_bytes", "reviewers", "publish", "focus_directory", INTERVIEW_AUTO_KEY}
     if set(config) - expected:
         raise DevFlowError(f"Unknown configuration fields: {sorted(set(config) - expected)}")
     if type(config.get("schema_version")) is not int or config.get("schema_version") != 1:
         raise DevFlowError("Unsupported configuration schema_version (expected 1).")
-    check_limit_auto(config, combination=match_reviewer_limit)
+    check_rounds(config)
     skill = config.get("grill_skill")
     if not isinstance(skill, str) or not INTERVIEW_NAME_PATTERN.fullmatch(skill):
         raise DevFlowError("grill_skill must be an installed skill name, with no leading slash.")
     interview_auto(config)
     validate_directory(config.get("focus_directory"))
-    count = validate_limit(config.get("max_reviews"))
     limit = config.get("max_packet_bytes")
     if type(limit) is not int or not 1024 <= limit <= 16 * 1024 * 1024:
         raise DevFlowError("max_packet_bytes must be between 1 KiB and 16 MiB.")
@@ -100,7 +98,7 @@ def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
             raise DevFlowError("publish.filename must be a file name without an extension that uses only "
                                "{run_id}, {ticket} and safe characters, at most 128 characters with the longest values.")
     if match_reviewer_limit:
-        validate_reviewers(config.get("reviewers"), count)
+        validate_reviewers(config.get("reviewers"), config["review_rounds"])
     else:
         validate_reviewer_list(config.get("reviewers"))
     return copy.deepcopy(config)

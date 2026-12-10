@@ -243,7 +243,6 @@ class FullStackTests(unittest.TestCase):
         result = self.engine.review(self.run_id, self.session)
         self.assertEqual(result["status"], "ready_review")
         self.assertEqual(result["review_count"], 1)
-        self.assertEqual(result["remaining_reviews"], 5)
         self.assertEqual(result["next_reviewer"], "opencode")
         self.assertEqual(result["attempts"][0]["status"], "failed")
         self.assertEqual(result["approvals"], {})

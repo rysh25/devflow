@@ -10,10 +10,9 @@ from devflow_core.common.storage import (DevFlowError, atomic_json, checked_text
 from devflow_core.common import storage
 from devflow_core.common.counts import MAX_NAMES, tally
 from devflow_core.common.errors import ProcessCleanupError, ReviewerError
-from devflow_core.common.review import (REVIEW_LIMIT_REASON, REPEATED_FAILURE_REASON, after_review_failure,
-                                        all_approved, ask_at_limit, check_fields,
-                                        check_review_budget, decide_at_limit, next_reviewer, review_budget,
-                                        validate_limit)
+from devflow_core.common.review import (REVIEW_LIMIT_REASON, after_review_failure,
+                                        all_approved, at_limit, check_fields, check_review_budget, check_rounds,
+                                        close_rounds, decide_at_limit, next_reviewer, review_budget, schedule)
 from devflow_core.common.settings import read_project_settings
 from devflow_core.workflows import WORKFLOWS
 from devflow_core.common.environment import (GIT_FACT_SECONDS, PROBE_SECONDS, REVIEW_SETUP_SECONDS, bash_timeout_ms,
@@ -23,13 +22,23 @@ from devflow_core.common import runs
 
 # The one canonical field error; the plan and implement validator tests share it.
 FIELD_ERROR = 'findings[0] has missing or unknown fields (missing: none; unknown: "consequence")'
-def limit_question(version, used=6, limit=6, approved="opencode", grant=2, new_limit=8, order="codex, opencode"):
-    """The one canonical review limit question (by default: default settings, 6 used,
-    opencode approving); the plan and implement engine tests share it."""
-    return (f"Review limit reached: {used} of {limit} reviews used. Reviewers approving the current version: "
-            f"{approved}. Choose one: (1) continue with {grant} more reviews (new limit {new_limit}; next reviewers "
-            f"in order: {order}); (2) stop and end the run as exhausted; (3) accept the current version ({version}) "
-            "and end the run as accepted (accepted by the human, not approved by every reviewer).")
+def limit_question(version, rounds=3, reviews=6, approved="opencode", order="codex, opencode", end="no end stage"):
+    """The one canonical review limit question (by default: default settings, 3 rounds
+    and 6 reviews used, opencode approving); the plan and implement engine tests share it."""
+    return (f"Review rounds used up: all {rounds} rounds ({reviews} reviews). Every-round reviewers approving the "
+            f"current version: {approved}. Choose one: (1) continue with one more round (next reviewers in order: "
+            f"{order}); (2) stop and end the run as exhausted (no end-stage review); (3) accept the current version "
+            f"({version}), run the end stage ({end}) and end the run as accepted (accepted by the human, not approved "
+            "by every reviewer).")
+
+
+def rounds_state(rounds=3, reviewers=("codex", "opencode"), end=(), on_limit="ask", rounds_end=None,
+                 status="ready", host="claude"):
+    """A run's review fields: ``end`` names the end-stage reviewers."""
+    config = {"review_rounds": rounds, "rounds_end_when": "approved", "on_review_limit": on_limit,
+              "reviewers": [{"id": name} for name in reviewers] + [{"id": name, "when": "end"} for name in end]}
+    return {"config": config, "review_rounds": rounds, "rounds_end": rounds_end, "status": status,
+            "owner_host": host, "run_id": "run-1"}
 
 
 class SharedStorageTests(unittest.TestCase):
@@ -227,30 +236,52 @@ class SharedReviewTests(unittest.TestCase):
     def setUp(self):
         self.reviewers = [{"id": "codex"}, {"id": "opencode"}]
 
-    def test_limit_range_and_no_boolean_integer_coercion(self):
-        for value in (None, True, 0, 100, 6.0, "6"):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(DevFlowError, "from 1 to 99"):
-                    validate_limit(value)
-        for value in (1, 6, 99):
-            self.assertEqual(validate_limit(value), value)
+    def test_rounds_settings_are_strict(self):
+        valid = {"review_rounds": 1, "rounds_end_when": "approved", "on_review_limit": "ask"}
+        check_rounds(valid)
+        for key, bad in (("review_rounds", 0), ("review_rounds", True), ("review_rounds", 2.0),
+                         ("rounds_end_when", "never"), ("on_review_limit", "continue")):
+            with self.subTest(key=key, value=bad):
+                with self.assertRaisesRegex(DevFlowError, key + " must be"):
+                    check_rounds({**valid, key: bad})
 
-    def test_alternating_schedule_stays_within_the_limit(self):
-        self.assertEqual([next_reviewer(self.reviewers, used, 6)["id"] for used in range(6)],
-                         ["codex", "opencode", "codex", "opencode", "codex", "opencode"])
-        for used in (-1, 6, True, "0"):
-            with self.subTest(used=used):
-                with self.assertRaises(DevFlowError):
-                    next_reviewer(self.reviewers, used, 6)
-        # A raised limit continues the same alternation.
-        self.assertEqual([next_reviewer(self.reviewers, used, 8)["id"] for used in (6, 7)], ["codex", "opencode"])
-        for limit in (True, "8", 100):
-            with self.subTest(limit=limit):
-                with self.assertRaises(DevFlowError):
-                    next_reviewer(self.reviewers, 0, limit)
+    def test_the_schedule_repeats_the_rounds_then_runs_the_end_stage_once_each(self):
+        state = rounds_state(rounds=2, end=("too-much",))
+        self.assertEqual([schedule(state, used)[1]["id"] for used in range(4)],
+                         ["codex", "opencode", "codex", "opencode"])
+        self.assertEqual(schedule(state, 4), ("limit", None))
+        state["rounds_end"] = {"reason": "accepted", "review_count": 4, "version": "v"}
+        self.assertEqual(schedule(state, 4)[1]["id"], "too-much")
+        self.assertEqual(schedule(state, 5), ("done", None))
+        # Rounds that end early go straight to the end stage.
+        state["rounds_end"] = {"reason": "approved", "review_count": 2, "version": "v"}
+        self.assertEqual((schedule(state, 2)[1]["id"], schedule(state, 3)), ("too-much", ("done", None)))
+        # The request that handles the limit starts no reviewer, also with on_review_limit accept.
+        self.assertIsNone(next_reviewer(rounds_state(rounds=1, end=("too-much",), on_limit="accept"), 2))
+
+    def test_the_rounds_end_on_approval_or_a_round_without_critical_or_high(self):
+        state = rounds_state()
+        close_rounds(state, 1, "v", {"codex"}, lambda n: [])
+        self.assertIsNone(state["rounds_end"])
+        close_rounds(state, 2, "v", {"codex", "opencode"}, lambda n: [])
+        self.assertEqual(state["rounds_end"], {"reason": "approved", "review_count": 2, "version": "v"})
+        state = rounds_state()
+        state["config"]["rounds_end_when"] = "no_critical_high"
+        findings = {1: [{"severity": "medium"}], 2: [{"severity": "low"}], 3: None, 4: [{"severity": "medium"}],
+                    5: [{"severity": "high"}], 6: []}
+        for used in range(1, 7):
+            close_rounds(state, used, "v", set(), findings.get)
+            # Review 3 failed and review 5 has a high finding: only the first round ends them.
+            self.assertEqual(state["rounds_end"] and state["rounds_end"]["review_count"], None if used < 2 else 2)
+        self.assertEqual(state["rounds_end"]["reason"], "no_critical_high")
+        state = rounds_state()
+        state["config"]["rounds_end_when"] = "no_critical_high"
+        close_rounds(state, 2, "v", set(), {1: None, 2: []}.get)
+        self.assertIsNone(state["rounds_end"])
 
     def test_a_single_reviewer_reviews_every_attempt(self):
-        self.assertEqual([next_reviewer([{"id": "codex"}], used, 3)["id"] for used in range(3)], ["codex"] * 3)
+        state = rounds_state(reviewers=("codex",))
+        self.assertEqual([next_reviewer(state, used)["id"] for used in range(3)], ["codex"] * 3)
         self.assertTrue(all_approved([{"id": "codex"}], {"codex": "A"}, "A"))
 
     def test_same_digest_required_from_every_reviewer(self):
@@ -271,44 +302,57 @@ class SharedSettingsTests(unittest.TestCase):
         return WORKFLOWS[workflow].load_config(read_project_settings(self.project, host, WORKFLOWS))
 
     def test_empty_project_is_inert(self):
-        self.assertEqual(self.config("plan")["max_reviews"], 6)
-        self.assertEqual(self.config("implement")["max_reviews"], 6)
+        self.assertEqual(self.config("plan")["review_rounds"], 3)
+        self.assertEqual(self.config("implement")["review_rounds"], 3)
         self.assertEqual(list(self.project.iterdir()), [])
 
     def test_legacy_configuration_is_not_implicitly_imported(self):
         # Files named after the former standalone components are ignored.
         for name in ("plan" + "flow", "build" + "flow"):
-            atomic_json(self.project / (name + ".config.json"), {"max_reviews": 2})
-        self.assertEqual(self.config("plan")["max_reviews"], 6)
-        self.assertEqual(self.config("implement")["max_reviews"], 6)
+            atomic_json(self.project / (name + ".config.json"), {"review_rounds": 1})
+        self.assertEqual(self.config("plan")["review_rounds"], 3)
+        self.assertEqual(self.config("implement")["review_rounds"], 3)
 
     def test_common_values_and_workflow_override_are_separate(self):
         reviewers = self.config("plan")["reviewers"]
         reviewers[0]["id"] = "synthetic"
-        atomic_json(self.path, {"schema_version": 1, "max_reviews": 6,
+        atomic_json(self.path, {"schema_version": 1, "review_rounds": 3,
                               "reviewers": reviewers,
-                              "plan": {"max_reviews": 4, "grill_skill": "interview"},
+                              "plan": {"review_rounds": 2, "grill_skill": "interview"},
                               "implement": {"checks": []}})
         plan = self.config("plan")
         implement = self.config("implement")
-        self.assertEqual(plan["max_reviews"], 4)
-        self.assertEqual(implement["max_reviews"], 6)
+        self.assertEqual(plan["review_rounds"], 2)
+        self.assertEqual(implement["review_rounds"], 3)
         self.assertNotIn("checks", plan)
         self.assertNotIn("grill_skill", implement)
         plan["reviewers"][0]["id"] = "changed"
         self.assertEqual(implement["reviewers"][0]["id"], "synthetic")
         self.assertEqual(self.config("plan")["reviewers"][0]["id"], "synthetic")
 
-    def test_each_flow_sets_its_own_review_count_from_1_to_99(self):
-        atomic_json(self.path, {"schema_version": 1, "max_reviews": 6,
-                                "plan": {"max_reviews": 3}, "implement": {"max_reviews": 50}})
-        self.assertEqual(self.config("plan")["max_reviews"], 3)
-        self.assertEqual(self.config("implement")["max_reviews"], 50)
-        for value in (0, 100):
+    def test_each_flow_sets_its_own_rounds_within_99_reviews(self):
+        atomic_json(self.path, {"schema_version": 1, "review_rounds": 3,
+                                "plan": {"review_rounds": 1}, "implement": {"review_rounds": 49}})
+        self.assertEqual(self.config("plan")["review_rounds"], 1)
+        self.assertEqual(self.config("implement")["review_rounds"], 49)
+        for value, error in ((0, "at least 1"), (50, "at most 99")):
             with self.subTest(value=value):
-                atomic_json(self.path, {"schema_version": 1, "implement": {"max_reviews": value}})
-                with self.assertRaisesRegex(DevFlowError, "from 1 to 99"):
+                atomic_json(self.path, {"schema_version": 1, "implement": {"review_rounds": value}})
+                with self.assertRaisesRegex(DevFlowError, error):
                     self.config("implement")
+        # End-stage reviewers count toward the 99 reviews (49 × 2 + 2); every reviewer at the end is an error.
+        reviewers = self.config("plan")["reviewers"]
+        atomic_json(self.path, {"schema_version": 1, "review_rounds": 49,
+                                "reviewers": reviewers + [{**reviewers[0], "id": f"end-{n}", "when": "end"}
+                                                          for n in (1, 2)]})
+        with self.assertRaisesRegex(DevFlowError, "at most 99"):
+            self.config("plan")
+        atomic_json(self.path, {"schema_version": 1, "reviewers": [{**reviewers[0], "when": "end"}]})
+        with self.assertRaisesRegex(DevFlowError, 'at least one reviewer whose when is "every_round"'):
+            self.config("plan")
+        atomic_json(self.path, {"schema_version": 1, "reviewers": [{**reviewers[0], "when": "first"}]})
+        with self.assertRaisesRegex(DevFlowError, "when must be"):
+            self.config("plan")
 
     def test_unknown_top_level_and_schema_versions_fail(self):
         names = ("plan", "implement")
@@ -335,13 +379,13 @@ class SharedSettingsTests(unittest.TestCase):
         with self.assertRaises(DevFlowError):
             self.config("implement")
 
-    def test_review_limit_auto_layers_with_the_existing_precedence(self):
-        keys = ("review_limit_auto", "review_limit_auto_extra_reviews")
+    def test_the_rounds_settings_layer_with_the_existing_precedence(self):
+        keys = ("review_rounds", "on_review_limit")
         local = self.project / "devflow.config.local.json"
-        modes = ("continue", "continue_accept", "ask")
+        modes = ("accept", "ask")
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
-                self.assertEqual(tuple(self.config(flow)[key] for key in keys), ("ask", 6))
+                self.assertEqual(tuple(self.config(flow)[key] for key in keys), (3, "ask"))
                 # Every layer sets both keys, in the order the README gives (earliest first).
                 layers = [(self.path, ()), (self.path, (flow,)), (self.path, ("hosts", "claude")),
                           (self.path, ("hosts", "claude", flow)), (local, ()), (local, (flow,)),
@@ -352,7 +396,7 @@ class SharedSettingsTests(unittest.TestCase):
                     holder = documents[path]
                     for name in names:
                         holder = holder.setdefault(name, {})
-                    value = (modes[number % 3], number + 1)
+                    value = (number + 1, modes[number % 2])
                     holder.update(zip(keys, value))
                     values.append(value)
                 for path, document in documents.items():
@@ -366,96 +410,12 @@ class SharedSettingsTests(unittest.TestCase):
                     for key in keys:
                         del holder[key]
                     atomic_json(path, documents[path])
-                self.assertEqual(tuple(self.config(flow)[key] for key in keys), ("ask", 6))
+                self.assertEqual(tuple(self.config(flow)[key] for key in keys), (3, "ask"))
                 # Another launch host's block never applies.
-                atomic_json(self.path, {"schema_version": 1, "hosts": {"codex": {"review_limit_auto": "continue"}}})
+                atomic_json(self.path, {"schema_version": 1, "hosts": {"codex": {"on_review_limit": "accept"}}})
                 local.unlink()
-                self.assertEqual(self.config(flow)["review_limit_auto"], "ask")
-                self.assertEqual(self.config(flow, host="codex")["review_limit_auto"], "continue")
-                self.path.unlink()
-
-    def test_review_limit_auto_values_are_strict(self):
-        from devflow_core.plan.config import validate_config as plan_validate
-        from devflow_core.implement.config import validate_config as implement_validate
-        bad_values = {"review_limit_auto": ("auto", True, 1, None, ""),
-                      "review_limit_auto_extra_reviews": (0, -1, 1.5, 6.0, "6", True, None),
-                      "review_limit_auto_final": ("continue", "Accept", True, 1, None, "")}
-        for flow, validate in (("plan", plan_validate), ("implement", implement_validate)):
-            base = self.config(flow)  # a complete config; only one key goes bad
-            for key, values in bad_values.items():
-                for bad in values:
-                    with self.subTest(flow=flow, key=key, value=bad):
-                        with self.assertRaisesRegex(DevFlowError, key + " must be"):
-                            validate({**base, key: bad})
-            with self.assertRaises(DevFlowError):
-                validate({key: value for key, value in base.items() if key != "review_limit_auto"})
-        for key, values in bad_values.items():
-            for bad in values:
-                with self.subTest(key=key, value=bad):
-                    atomic_json(self.path, {"schema_version": 1, key: bad})
-                    with self.assertRaisesRegex(DevFlowError, key + " must be"):
-                        self.config("plan")
-        atomic_json(self.path, {"schema_version": 1, "review_limit_auto_extra_reviews": 500})
-        self.assertEqual(self.config("plan")["review_limit_auto_extra_reviews"], 500)  # no upper bound
-
-    def test_review_limit_auto_final_layers_and_needs_continue_accept_to_accept(self):
-        from devflow_core.common.review import check_review_config
-        key, local = "review_limit_auto_final", self.project / "devflow.config.local.json"
-        combination = 'review_limit_auto_final "accept" needs review_limit_auto "continue_accept"'
-        for flow in ("plan", "implement"):
-            with self.subTest(flow=flow):
-                self.assertEqual(self.config(flow)[key], "ask")
-                # Every layer sets the key, in the README's order (earliest first); the mode stays continue_accept.
-                layers = [(self.path, ()), (self.path, (flow,)), (self.path, ("hosts", "claude")),
-                          (self.path, ("hosts", "claude", flow)), (local, ()), (local, (flow,)),
-                          (local, ("hosts", "claude")), (local, ("hosts", "claude", flow))]
-                documents = {self.path: {"schema_version": 1, "review_limit_auto": "continue_accept"},
-                             local: {"schema_version": 1}}
-                values = []
-                for number, (path, names) in enumerate(layers):
-                    holder = documents[path]
-                    for name in names:
-                        holder = holder.setdefault(name, {})
-                    holder[key] = ("accept", "ask")[number % 2]
-                    values.append(holder[key])
-                for path, document in documents.items():
-                    atomic_json(path, document)
-                for (path, names), value in reversed(list(zip(layers, values))):
-                    self.assertEqual(self.config(flow)[key], value)
-                    holder = documents[path]
-                    for name in names:
-                        holder = holder[name]
-                    del holder[key]
-                    atomic_json(path, documents[path])
-                self.assertEqual(self.config(flow)[key], "ask")
-                local.unlink()
-                # "accept" works with continue_accept and has no effect with ask; with continue it is an error.
-                for mode in ("continue_accept", "ask"):
-                    atomic_json(self.path, {"schema_version": 1, "review_limit_auto": mode, key: "accept"})
-                    self.assertEqual((self.config(flow)["review_limit_auto"], self.config(flow)[key]), (mode, "accept"))
-                atomic_json(self.path, {"schema_version": 1, "review_limit_auto": "continue", key: "accept"})
-                with self.assertRaisesRegex(DevFlowError, combination):
-                    self.config(flow)
-                atomic_json(self.path, {"schema_version": 1, "review_limit_auto": "continue", key: "ask"})
-                self.assertEqual(self.config(flow)[key], "ask")
-                # The combination is checked on a file's effective value, not on a layer.
-                atomic_json(self.path, {"schema_version": 1, key: "accept", flow: {"review_limit_auto": "continue_accept"}})
-                self.assertEqual(self.config(flow)[key], "accept")
-                atomic_json(self.path, {"schema_version": 1, "review_limit_auto": "continue_accept", key: "accept",
-                                        "hosts": {"claude": {flow: {"review_limit_auto": "continue"}}}})
-                with self.assertRaisesRegex(DevFlowError, combination):
-                    self.config(flow)
-                self.assertEqual(self.config(flow, host="codex")[key], "accept")
-                # An inherited "accept" with one flow back to ask: that flow still starts.
-                atomic_json(self.path, {"schema_version": 1, "review_limit_auto": "continue_accept", key: "accept",
-                                        flow: {"review_limit_auto": "ask"}})
-                self.assertEqual(self.config(flow)["review_limit_auto"], "ask")
-                frozen = self.config(flow)
-                check_review_config(frozen)
-                with self.assertRaisesRegex(DevFlowError, combination):
-                    check_review_config({**frozen, "review_limit_auto": "continue"})
-                # A run frozen by 0.13.0 has no value: it reads as ask.
-                check_review_config({name: value for name, value in frozen.items() if name != key})
+                self.assertEqual(self.config(flow)["on_review_limit"], "ask")
+                self.assertEqual(self.config(flow, host="codex")["on_review_limit"], "accept")
                 self.path.unlink()
 
     def test_binary_changes_is_an_implement_setting_read_as_ask_when_frozen_without_it(self):
@@ -558,26 +518,29 @@ class SharedSettingsTests(unittest.TestCase):
 
     def test_the_removed_setting_names_its_place_and_its_replacement(self):
         local = self.project / "devflow.config.local.json"
-        places = {"": {"auto_accept_at_review_limit": True},
-                  "plan": {"plan": {"auto_accept_at_review_limit": False}},
-                  "implement": {"implement": {"auto_accept_at_review_limit": True}},
-                  "hosts.claude": {"hosts": {"claude": {"auto_accept_at_review_limit": True}}},
-                  "hosts.claude.plan": {"hosts": {"claude": {"plan": {"auto_accept_at_review_limit": True}}}},
-                  "hosts.codex.implement": {"hosts": {"codex": {"implement": {"auto_accept_at_review_limit": True}}}},
-                  "hosts.devin": {"hosts": {"devin": {"auto_accept_at_review_limit": False}}}}
-        for path in (self.path, local):
-            for position, document in places.items():
-                with self.subTest(file=path.name, position=position):
-                    atomic_json(path, {"schema_version": 1, **document})
-                    where = f"{path.name}: " + (f"{position}: " if position else "")
-                    for flow, host in (("plan", "claude"), ("implement", "codex")):
-                        with self.assertRaises(DevFlowError) as caught:
-                            self.config(flow, host=host)
-                        self.assertTrue(str(caught.exception).startswith(
-                            where + "auto_accept_at_review_limit was removed in DevFlow 0.13.0; use review_limit_auto"),
-                            str(caught.exception))
-                        self.assertIn('"continue_accept"', str(caught.exception))
-                    path.unlink()
+        removed = {"auto_accept_at_review_limit": ("0.13.0", "use on_review_limit"),
+                   "max_reviews": ("0.21.0", "use review_rounds"),
+                   "review_limit_auto": ("0.21.0", "use on_review_limit"),
+                   "review_limit_auto_extra_reviews": ("0.21.0", "has no replacement"),
+                   "review_limit_auto_final": ("0.21.0", "use on_review_limit")}
+        for key, (version, guidance) in removed.items():
+            places = {"": {key: 1}, "plan": {"plan": {key: 1}}, "implement": {"implement": {key: 1}},
+                      "hosts.claude": {"hosts": {"claude": {key: 1}}},
+                      "hosts.claude.plan": {"hosts": {"claude": {"plan": {key: 1}}}},
+                      "hosts.codex.implement": {"hosts": {"codex": {"implement": {key: 1}}}},
+                      "hosts.devin": {"hosts": {"devin": {key: 1}}}}
+            for path in (self.path, local):
+                for position, document in places.items():
+                    with self.subTest(key=key, file=path.name, position=position):
+                        atomic_json(path, {"schema_version": 1, **document})
+                        where = f"{path.name}: " + (f"{position}: " if position else "")
+                        for flow, host in (("plan", "claude"), ("implement", "codex")):
+                            with self.assertRaises(DevFlowError) as caught:
+                                self.config(flow, host=host)
+                            self.assertTrue(str(caught.exception).startswith(
+                                f"{where}{key} was removed in DevFlow {version}"), str(caught.exception))
+                            self.assertIn(guidance, str(caught.exception))
+                        path.unlink()
 
     def test_the_removed_allow_dirty_names_its_place(self):
         for path in (self.path, self.project / "devflow.config.local.json"):
@@ -593,180 +556,80 @@ class SharedSettingsTests(unittest.TestCase):
                     path.unlink()
 
 
-class LimitAutoRuleTests(unittest.TestCase):
-    """The mechanical rules of review_limit_auto in common.review and common.engine."""
-
-    def test_the_setting_allows_continue_and_accept_by_mode(self):
-        from devflow_core.common.review import limit_auto_allows
-        table = {"ask": (False, False), "continue": (True, False), "continue_accept": (True, True)}
-        for mode, (cont, accept) in table.items():
-            with self.subTest(mode=mode):
-                config = {"review_limit_auto": mode}
-                self.assertEqual((limit_auto_allows(config, "continue"), limit_auto_allows(config, "accept"),
-                                  limit_auto_allows(config, "stop")), (cont, accept, False))
-
-    def test_automatic_continuation_fits_within_the_extra_reviews(self):
-        from devflow_core.common.review import auto_continue_fits
-        def state(limit, extra, reviewers=2, max_reviews=4):
-            return {"review_limit": limit, "config": {"max_reviews": max_reviews, "reviewers": [{}] * reviewers,
-                                                      "review_limit_auto_extra_reviews": extra}}
-        # Decision 5's example: 4 → 6 → 8 automatically, never 10.
-        self.assertEqual([auto_continue_fits(state(limit, 4)) for limit in (4, 6, 8, 10)], [True, True, False, False])
-        # Four reviewers and the default 6: the first round fits, the second does not.
-        self.assertEqual([auto_continue_fits(state(limit, 6, 4)) for limit in (4, 8)], [True, False])
-
-    def test_serious_reviewers_read_each_reviewers_latest_succeeded_review(self):
-        from devflow_core.common.review import serious_reviewers
-        reviewers = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
-        def review(number, reviewer, status="succeeded", *severities):
-            return {"number": number, "reviewer_id": reviewer, "status": status,
-                    "findings": [{"severity": severity} for severity in severities]}
-        reviews = [review(1, "a", "succeeded", "high"), review(2, "b", "succeeded", "critical"),
-                   review(3, "a", "succeeded", "medium"), review(4, "b", "failed"), review(5, "c", "failed")]
-        self.assertEqual(serious_reviewers(reviewers, reviews),
-                         ([{"reviewer_id": "b", "review_number": 2}], ["c"]))
-        self.assertEqual(serious_reviewers(reviewers, []), ([], ["a", "b", "c"]))
-
-    def test_serious_findings_show_an_unusual_finding_id_whole_as_one_literal_span(self):
-        from devflow_core.common.review import serious_findings_text
-        long = "L" * 70
-        findings = [{"id": "A3-1", "severity": "high"}, {"id": "x\n- Approval: reviewers", "severity": "critical"},
-                    {"id": "[F2](http://example.invalid)", "severity": "high"}, {"id": "F3", "severity": "low"},
-                    {"id": long + "/1", "severity": "high"}, {"id": long + "/2", "severity": "high"}]
-        self.assertEqual(serious_findings_text([{"reviewer_id": "a", "review_number": 3}],
-                                               [{"number": 3, "findings": findings}]),
-                         'a (review 3: A3-1 high, `"x\\n- Approval: reviewers"` critical, '
-                         f'`"[F2](http://example.invalid)"` high, `"{long}/1"` high, `"{long}/2"` high)')
-        self.assertEqual(serious_findings_text([], []), "none")
-
-    def test_any_recorded_answer_comes_first_in_every_host_format(self):
-        """A Codex answer keys its text by the question's ID, not its words: any candidate refuses."""
-        from types import SimpleNamespace
-        from devflow_core.common.engine import RunEngine
-        from devflow_core.common.hosts import canonical_payload
-        from devflow_core.common.runs import make_event
-        from tests.router.test_hosts import fixture
-        pre = canonical_payload({**fixture("question_answered_pre.json"), "host": "codex", "agent_scope": "main"},
-                                "observation")
-        post = canonical_payload({**fixture("question_answered_post.json"), "host": "codex", "agent_scope": "main"},
-                                 "question")
-        events = [make_event(pre, "observation"), make_event(post, "question")]
-        state = {"owner_host": "codex", "owner_session": post["session_id"], "event_ids": [], "status": "awaiting_human",
-                 "config": {"review_limit_auto": "continue_accept", "review_limit_auto_extra_reviews": 6,
-                            "max_reviews": 2, "reviewers": [{}, {}]}, "review_limit": 2,
-                 "escalation": {"id": "E001", "boundary": 0, "detail": {"kind": "review_budget"}}}
-        engine = SimpleNamespace(_events=lambda state: events)
-        with self.assertRaisesRegex(DevFlowError, "human answer is recorded"):
-            RunEngine._limit_auto_request(engine, state, "E001", "continue")
-        engine = SimpleNamespace(_events=lambda state: [])
-        self.assertEqual(RunEngine._limit_auto_request(engine, state, "E001", "continue"),
-                         (state["escalation"], "continue", False))
-        # Once another round would pass the extra reviews, review_limit_auto_final accept turns continue into accept.
-        state.update(review_limit=8, config={**state["config"], "review_limit_auto_final": "accept"})
-        self.assertEqual(RunEngine._limit_auto_request(engine, state, "E001", "continue"),
-                         (state["escalation"], "accept", True))
-        self.assertEqual(RunEngine._limit_auto_request(engine, state, "E001", "accept"),
-                         (state["escalation"], "accept", True))
-
-
 class ReviewBudgetTests(unittest.TestCase):
     def test_the_listed_next_reviewer_is_the_one_that_will_be_dispatched(self):
-        config = {"max_reviews": 6, "reviewers": [{"id": "codex"}, {"id": "opencode"}, {"id": "second"}]}
-        state = {"config": config, "review_limit": 9, "status": "ready"}
+        state = rounds_state(reviewers=("codex", "opencode", "second"), end=("too-much",))
         for used in range(9):
             with self.subTest(used=used):
                 budget = review_budget(state, used)
-                self.assertEqual(budget["next_reviewer"], next_reviewer(config["reviewers"], used, 9)["id"])
-                self.assertEqual((budget["review_count"], budget["review_limit"], budget["remaining_reviews"]),
-                                 (used, 9, 9 - used))
+                self.assertEqual(budget["next_reviewer"], schedule(state, used)[1]["id"])
+                self.assertEqual((budget["review_count"], budget["review_rounds"], budget["rounds_end"]),
+                                 (used, 3, None))
         self.assertIsNone(review_budget(state, 9)["next_reviewer"])
         self.assertIsNone(review_budget(dict(state, status="completed"), 2)["next_reviewer"])
 
 
 class ReviewLimitTests(unittest.TestCase):
-    """The question at the review limit and the human's answer (shared by both flows)."""
-
-    def state(self, limit=6, reviewers=("codex", "opencode")):
-        return {"config": {"max_reviews": 6, "reviewers": [{"id": name} for name in reviewers]},
-                "review_limit": limit, "status": "ready"}
+    """The question when the rounds are used up and the human's answer (shared by both flows)."""
 
     def ask(self, state, used, approved=()):
         asked = []
-        reached = ask_at_limit(state, used, set(approved), "v1",
-                               lambda reason, questions: asked.append((reason, questions)))
-        return reached, asked
-
-    def test_reviews_left_change_nothing(self):
-        state = self.state()
-        self.assertEqual(self.ask(state, 5, {"codex"}), (False, []))
-        self.assertEqual(state, self.state())
+        at_limit(state, used, set(approved), "v1", lambda reason, questions: asked.append((reason, questions)))
+        return asked
 
     def test_the_limit_asks_the_canonical_question(self):
-        state = self.state()
-        self.assertEqual(self.ask(state, 6, {"opencode"}), (True, [(REVIEW_LIMIT_REASON, [limit_question("v1")])]))
+        state = rounds_state()
+        self.assertEqual(self.ask(state, 6, {"opencode"}), [(REVIEW_LIMIT_REASON, [limit_question("v1")])])
         self.assertEqual(state["status"], "ready")  # The flow's escalate callback sets awaiting_human.
-        reached, asked = self.ask(self.state(), 6)
-        self.assertIn("Reviewers approving the current version: none.", asked[0][1][0])
+        asked = self.ask(rounds_state(end=("too-much",)), 6)
+        self.assertEqual(asked[0][1][0], limit_question("v1", approved="none", end="too-much"))
 
-    def test_one_round_is_every_configured_reviewer(self):
-        reached, asked = self.ask(self.state(reviewers=("codex", "opencode", "second")), 6, {"second", "codex"})
-        self.assertEqual(asked[0][1][0], limit_question("v1", approved="codex, second", grant=3, new_limit=9,
-                                                        order="codex, opencode, second"))
+    def test_on_review_limit_accept_ends_the_rounds_without_a_question(self):
+        state = rounds_state(on_limit="accept")
+        self.assertEqual(self.ask(state, 6), [])
+        self.assertEqual((state["status"], state["rounds_end"]),
+                         ("ready", {"reason": "auto_accepted", "review_count": 6, "version": "v1"}))
 
     def test_a_round_past_the_ceiling_ends_without_a_question(self):
-        state = self.state(limit=98)
-        self.assertEqual(self.ask(state, 98), (True, []))
+        state = rounds_state(rounds=49)
+        self.assertEqual(self.ask(state, 98), [])
         self.assertEqual(state["status"], "exhausted")
-        state = self.state(limit=96)
-        self.assertEqual(self.ask(state, 96)[0], True)
-        self.assertEqual(state["status"], "ready")  # 96 + 2 = 98 still fits: asked.
-
-    def test_a_single_reviewer_adds_one_review_per_round(self):
-        state = self.state(limit=1, reviewers=("codex",))
-        state["config"]["max_reviews"] = 1
-        reached, asked = self.ask(state, 1)
-        self.assertEqual(asked[0][1][0], limit_question("v1", used=1, limit=1, approved="none", grant=1, new_limit=2, order="codex"))
-        decide_at_limit(state, "continue", "ready")
-        self.assertEqual(state["review_limit"], 2)
-        check_review_budget(state, 1)
-        # 98 + 1 = 99 still fits; at 99 one more round would pass the ceiling.
-        state = self.state(limit=98, reviewers=("codex",))
-        self.assertEqual(self.ask(state, 98)[0], True)
-        self.assertEqual(state["status"], "ready")
-        decide_at_limit(state, "continue", "ready")
-        self.assertEqual(state["review_limit"], 99)
-        self.assertEqual(self.ask(state, 99), (True, []))
-        self.assertEqual(state["status"], "exhausted")
-
-    def test_a_max_reviews_of_99_ends_at_the_limit_without_a_question(self):
-        state = self.state(limit=99)
-        state["config"]["max_reviews"] = 99
-        check_review_budget(state, 99)
-        self.assertEqual(self.ask(state, 99), (True, []))
-        self.assertEqual(state["status"], "exhausted")
+        state = rounds_state(rounds=48, end=("too-much",))
+        self.assertEqual(len(self.ask(state, 96)), 1)
+        self.assertEqual(state["status"], "ready")  # 49 × 2 + 1 = 99 still fits: asked.
 
     def test_answers(self):
-        state = self.state()
-        decide_at_limit(state, "continue", "ready_review")
-        self.assertEqual((state["review_limit"], state["status"]), (8, "ready_review"))
-        state = self.state()
-        decide_at_limit(state, "stop", "ready")
-        self.assertEqual((state["review_limit"], state["status"]), (6, "exhausted"))
-        # Accepting ends the run as accepted; like stop, it changes neither the limit nor anything else.
-        state = self.state()
-        decide_at_limit(state, "accept", "ready")
-        self.assertEqual(state, {**self.state(), "status": "accepted"})
+        state = rounds_state()
+        decide_at_limit(state, "continue", "ready_review", 6, "v1")
+        self.assertEqual((state["review_rounds"], state["status"]), (4, "ready_review"))
+        check_review_budget(state, 6)
+        state = rounds_state()
+        decide_at_limit(state, "stop", "ready", 6, "v1")
+        self.assertEqual((state["review_rounds"], state["status"], state["rounds_end"]), (3, "exhausted", None))
+        # Accepting ends the rounds; the run goes on to the end stage.
+        state = rounds_state()
+        decide_at_limit(state, "accept", "ready", 6, "v1")
+        self.assertEqual(state, {**rounds_state(), "rounds_end": {"reason": "accepted", "review_count": 6,
+                                                                  "version": "v1"}})
         for decision in ("cancel", "", None):
             with self.subTest(decision=decision):
                 with self.assertRaisesRegex(DevFlowError, "continue, stop or accept"):
-                    decide_at_limit(self.state(), decision, "ready")
+                    decide_at_limit(rounds_state(), decision, "ready", 6, "v1")
 
-    def test_corrupt_limits_are_never_reset(self):
-        check_review_budget(self.state(limit=8), 8)
-        for limit, used in ((5, 0), (100, 0), (7, 0), (8, 9), (True, 0), ("6", 0), (6, -1), (6, True)):
-            with self.subTest(limit=limit, used=used):
+    def test_corrupt_counts_are_never_reset(self):
+        end = {"reason": "approved", "review_count": 2, "version": "v"}
+        check_review_budget(rounds_state(rounds=4, end=("too-much",)), 9)
+        check_review_budget(rounds_state(end=("too-much",), rounds_end=end), 3)
+        check_review_budget({**rounds_state(end=("too-much",), rounds_end=end), "status": "completed"}, 3)
+        for fields, used in (({"review_rounds": 2}, 0), ({"review_rounds": 50}, 0), ({"review_rounds": True}, 0),
+                             ({}, 7), ({}, -1), ({}, True),
+                             ({"rounds_end": end}, 4), ({"rounds_end": {**end, "review_count": 7}}, 7),
+                             ({"rounds_end": {**end, "reason": "other"}}, 2),
+                             ({"status": "completed"}, 2), ({"status": "accepted", "rounds_end": end}, 2),
+                             ({"status": "auto_accepted", "rounds_end": {**end, "reason": "auto_accepted"}}, 2)):
+            with self.subTest(fields=fields, used=used):
                 with self.assertRaisesRegex(DevFlowError, "never reset"):
-                    check_review_budget(self.state(limit=limit), used)
+                    check_review_budget({**rounds_state(), **fields}, used)
 
 
 class PathTests(unittest.TestCase):
@@ -882,22 +745,22 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_released_run_formats_have_names_and_unreleased_ones_are_generic(self):
         self.assertEqual(runs.RELEASES, {1: "0.1.x", 2: "0.2.x", 3: "0.3.x", 6: "0.4.x", 7: "0.5.x", 8: "0.6.x",
-                                         9: "0.7.x", 10: "0.8.x–0.12.x"})
+                                         9: "0.7.x", 10: "0.8.x–0.12.x", 11: "0.13.x–0.20.x"})
         for version, release in runs.RELEASES.items():
             with self.subTest(version=version):
                 self.assertEqual(runs.release_name(version), release)
         # Formats 4 and 5 were never released (0.4.0 development); they are named generically.
-        self.assertEqual(runs.SCHEMA_VERSION, 11)
+        self.assertEqual(runs.SCHEMA_VERSION, 12)
         self.assertEqual(runs.release_name(4), "an older version (run format 4)")
         self.assertEqual(runs.release_name(5), "an older version (run format 5)")
-        self.assertEqual(runs.release_name(12), "an older version (run format 12)")
+        self.assertEqual(runs.release_name(13), "an older version (run format 13)")
 
 
 class AfterReviewFailureTests(unittest.TestCase):
     """The one ordinary-failure policy shared by both flows."""
 
-    def state(self, host="claude", limit=6):
-        return {"review_limit": limit, "owner_host": host, "run_id": "run-1"}
+    def state(self, host="claude"):
+        return rounds_state(host=host)
 
     def earlier(self, number, reviewer_id="codex", status="failed"):
         return {"number": number, "reviewer_id": reviewer_id, "status": status}
@@ -950,10 +813,17 @@ class AfterReviewFailureTests(unittest.TestCase):
                                               ProcessCleanupError("leftover"), True),
                          ("paused_error", None))
 
-    def test_changed_content_keeps_the_old_pause_or_limit_behavior(self):
+    def test_changed_content_pauses_also_at_the_limit(self):
         self.assertEqual(after_review_failure(2, self.state(), "ready", "codex", [], RuntimeError("x"), True),
                          ("paused_error", None))
         self.assertEqual(after_review_failure(6, self.state(), "ready", "codex", [], RuntimeError("x"), True),
+                         ("paused_error", None))
+        # In the end stage too, while an end-stage reviewer remains.
+        state = rounds_state(end=("first", "second"),
+                             rounds_end={"reason": "approved", "review_count": 2, "version": "v"})
+        self.assertEqual(after_review_failure(3, state, "ready", "first", [], RuntimeError("x"), True),
+                         ("paused_error", None))
+        self.assertEqual(after_review_failure(3, state, "ready", "first", [], RuntimeError("x"), False),
                          ("ready", None))
         # A reviewer that failed while the content changed reports both facts as one failure.
         self.assertEqual(after_review_failure(2, self.state(), "ready", "codex",

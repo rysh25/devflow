@@ -626,7 +626,7 @@ class DevinReviewerTests(unittest.TestCase):
             reviewers.preflight(self.config("old"), cwd=self.project)
 
     def test_a_startup_reviewer_without_devin_in_the_settings_uses_the_devin_command(self):
-        config = {"max_reviews": 6, "reviewers": [
+        config = {"review_rounds": 3, "reviewers": [
             {"id": "codex", "kind": "codex", "command": ["codex"], "model": "gpt-6.1-sol", "effort": "high",
              "timeout_seconds": 1800},
             {"id": "opencode", "kind": "opencode", "command": ["opencode"], "model": "m", "effort": "high",

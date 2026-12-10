@@ -16,11 +16,11 @@ from tests.router.test_runtime import RuntimeFixture
 
 
 class DowngradeTests(RuntimeFixture):
+    SOURCE=json.loads((Path(__file__).resolve().parents[1]/'fixtures/devflow_0_7_3.json').read_text())
+
     def old_runner(self):
-        fixture=Path(__file__).resolve().parents[1]/'fixtures/devflow_0_7_3.json'
-        source=json.loads(fixture.read_text())
         root=self.base/'released-0.7.3'
-        for relative,text in source['files'].items():
+        for relative,text in self.SOURCE['files'].items():
             path=root/relative
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text(text,encoding='utf-8')
@@ -53,16 +53,13 @@ class DowngradeTests(RuntimeFixture):
         state=read_json(self.run_dir('plan',run)/'state.json')
         state['schema_version']=9
         del state['owner_host']
-        # A simulated 0.7.3 run carries only the settings a 0.7.3 runner could
-        # freeze: the newer review_limit_auto, interview_auto and focus_directory keys go from both copies.
-        newer=('review_limit_auto','review_limit_auto_extra_reviews','review_limit_auto_final','interview_auto',
-               'focus_directory')
-        for key in newer:
-            state['config'].pop(key,None)
+        # A simulated 0.7.3 run: the 0.7.3 plan defaults with this run's reviewers, and
+        # the 0.7.3 default review limit in place of the rounds.
+        config=dict(json.loads(self.SOURCE['files']['scripts/devflow_core/plan/defaults.json']),
+                    reviewers=state['config']['reviewers'])
+        state.update(config=config,review_limit=6)
+        del state['review_rounds'],state['rounds_end']
         atomic_json(self.run_dir('plan',run)/'state.json',state)
-        config=read_json(self.run_dir('plan',run)/'config.json')
-        for key in newer:
-            config.pop(key,None)
         atomic_json(self.run_dir('plan',run)/'config.json',config)
         code,result=self.run_old('--run',run,'plan','doctor')
         self.assertEqual(code,2)

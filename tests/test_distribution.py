@@ -107,11 +107,11 @@ class DistributionTests(unittest.TestCase):
     def test_static_validate_current_bundle(self):
         result = package.validate(self.clone())
         self.assertEqual(result["marketplace"], "devflow-marketplace")
-        self.assertEqual(result["plugins"], {"devflow": "0.20.0"})
+        self.assertEqual(result["plugins"], {"devflow": "0.21.0"})
 
     def test_release_versions_are_consistent(self):
         manifest = json.loads((ROOT / "plugins/devflow/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.20.0")
+        self.assertEqual(manifest["version"], "0.21.0")
         package = ROOT / "plugins/devflow/scripts/devflow_core"
         defining = []
         for source in sorted(package.rglob("*.py")):
@@ -262,36 +262,36 @@ class DistributionTests(unittest.TestCase):
             package.validate(cloned)
 
     def test_no_workflow_repeats_the_rules_for_every_reviewer(self):
-        # common/reviewer-rules.md is the one place for what every reviewer is asked
-        # and for the design judgment criteria (its Design balance section). A
-        # workflow's reviewer.md and the workflow references do not repeat it; the
-        # references point to that section instead.
+        # common/reviewer-rules.md is the one place for what every reviewer is asked,
+        # and common/design-balance.md for the design judgment criteria (its Design
+        # balance section). A workflow's reviewer.md and the workflow references do
+        # not repeat them; the references point to that section instead.
         plugin = ROOT / "plugins" / "devflow"
         core = plugin / "scripts" / "devflow_core"
-        rules = " ".join((core / "common" / "reviewer-rules.md").read_text(encoding="utf-8").split())
+        rules = " ".join(" ".join((core / "common" / name).read_text(encoding="utf-8")
+                                  for name in ("reviewer-rules.md", "design-balance.md")).split())
         sentences = [part.strip() for part in re.split(r"(?<=[.:])\s+", rules) if len(part.strip()) >= 30]
         self.assertGreaterEqual(len(sentences), 5)
         for flow in ("plan", "implement"):
             text = " ".join((core / flow / "reviewer.md").read_text(encoding="utf-8").split())
-            self.assertIn("The rules for every DevFlow reviewer come after these instructions.", text)
+            self.assertIn("The rules for every DevFlow reviewer, then the shared points of view (the Design balance "
+                          "section), come after these instructions.", text)
             for sentence in sentences:
                 with self.subTest(flow=flow, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
         for name in ("plan-workflow.md", "implement-workflow.md"):
             text = " ".join((plugin / "references" / name).read_text(encoding="utf-8").split())
-            self.assertIn("Design balance section of `scripts/devflow_core/common/reviewer-rules.md`", text)
+            self.assertIn("Design balance section in `scripts/devflow_core/common/design-balance.md`", text)
             for sentence in sentences:
                 with self.subTest(reference=name, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
 
     def test_the_review_limit_question_and_the_chained_start_keep_the_host_going(self):
-        # The awaiting_human step sends the review limit question to the review limit steps first,
-        # before the general question handling, and the flow never ends its turn between the Plan's
-        # report and the chained start or after it.
+        # The awaiting_human step handles the review limit question first — the summary unchanged and
+        # no recommendation — before the general question handling, and the flow never ends its turn
+        # between the Plan's report and the chained start or after it.
         references = ROOT / "plugins" / "devflow" / "references"
-        branch = ("For the review limit question (`escalation.detail.kind` is `review_budget`), do not ask it yet: "
-                  "first read `config.review_limit_auto` in `status` (a field of `config`, not a top-level field)")
-        helper = "the runner's `next_step` field, when present, says the same and only helps"
+        branch = "For the review limit question (`escalation.detail.kind` is `review_budget`),"
         def physical(name, start):
             """The physical lines of the step that starts with ``start``: its first line and its
             indented continuation lines (the implement guide wraps its item 5 so no host cuts it short)."""
@@ -311,32 +311,26 @@ class DistributionTests(unittest.TestCase):
         for name, start in (("plan-workflow.md", "| `awaiting_human` |"), ("implement-workflow.md", "5. **awaiting_human**")):
             line = item(name, start)
             with self.subTest(reference=name):
-                for part in (branch, helper, "do not read its absence as `ask`", "For any other pending question"):
-                    self.assertIn(part, line)
                 general = line.index("For any other pending question")
-                # Both pieces of the review limit guidance come before the general question handling.
                 self.assertLess(line.index(branch), general)
-                self.assertLess(line.index(helper), general)
+                for part in ("`review_summary_markdown` exactly as the runner wrote it (if `review_summary_error` is "
+                             "set instead, say so), give no recommendation", "continue, stop, accept and finish"):
+                    self.assertIn(part, line)
         line = item("implement-workflow.md", "5. **awaiting_human**")
         # Each physical line of the item stays short enough for a host that cuts long lines.
         self.assertLessEqual(max(len(text) for text in physical("implement-workflow.md", "5. **awaiting_human**")),
                              1200)
-        # The review limit paragraph asks only when the review limit steps send the question to the human.
-        self.assertIn("only when those steps send the question to the human (never while "
-                      "`limit_auto_decisions_error` is set), ask its exact question", line)
-        self.assertNotIn("unless the run's `review_limit_auto` setting applies it", line)
         # The review limit branch itself asks with the native question tool and without prefilled answers.
         self.assertLess(line.index("with the native question tool and without prefilled answers like any other question"),
                         line.index("For any other pending question"))
-        for part in ("with the native question tool and without prefilled answers like any other question",
-                     "Only a successful recorded native question response after the escalation can resolve it",
+        for part in ("Only a successful recorded native question response after the escalation can resolve it",
                      '`resolve --event-id EVENT_ID --decision DECISION --reason "Faithful interpretation of actual answer"`',
                      '`resolve --event-id EVENT_ID --decision continue|stop|accept --reason "Faithful interpretation of '
                      'actual answer"`'):
             self.assertIn(part, line)
         # Each complete resolve form sits in its own part: the generic one in the shared part, the
         # review limit one in the review limit question's paragraph.
-        shared, limit = line.index("For every question:"), line.index("For the review limit question, follow")
+        shared, limit = line.index("For every question:"), line.index("For the review limit question, first show")
         generic = '`resolve --event-id EVENT_ID --decision DECISION --reason "Faithful interpretation of actual answer"`'
         budget = ('`resolve --event-id EVENT_ID --decision continue|stop|accept --reason "Faithful interpretation of '
                   'actual answer"`')
@@ -346,17 +340,7 @@ class DistributionTests(unittest.TestCase):
         self.assertLess(line.index("For any other pending question"), line.index("`--decision cancel`"))
         self.assertLess(line.index("`--decision cancel`"), line.index("For every question:"))
         self.assertEqual(line.count("`--decision cancel`"), 1)
-        self.assertLess(line.index("For the review limit question, follow"), line.index("`--decision stop`"))
-        # A summary that cannot be built gets no recommendation, in both state instructions too.
-        for name, start in (("plan-workflow.md", "| `awaiting_human` |"), ("implement-workflow.md", "5. **awaiting_human**")):
-            self.assertIn("(if `review_summary_error` is set instead, say so), then give your recommendation unless "
-                          "the recommendation criteria withhold it (as they do for `review_summary_error`, "
-                          "`events_error` or a conflict with a human decision)", item(name, start))
-        for name in ("plan-workflow.md", "implement-workflow.md"):
-            text = " ".join((references / name).read_text(encoding="utf-8").split())
-            self.assertIn("(if `review_summary_error` is set instead, say so) and write your recommendation unless the "
-                          "recommendation criteria withhold it", text)
-            self.assertNotIn("otherwise give your recommendation", text)
+        self.assertLess(limit, line.index("`--decision stop`"))
         plan = (references / "plan-workflow.md").read_text(encoding="utf-8")
         flow = plan[plan.index("## Flow"):plan.index("## Prompt provenance")]
         for part in ("in the message of item 5.3, not before it", "do not end your turn between them",
@@ -366,17 +350,19 @@ class DistributionTests(unittest.TestCase):
             self.assertIn(part, flow)
 
     def test_the_usage_context_has_one_place_and_the_workflows_point_to_it(self):
-        # The usage context is one paragraph of the Design balance section; the severity rules and
-        # the Recommendations section use it, and the workflows only point to them.
+        # The usage context is one paragraph of the Design balance section (its own file); the
+        # severity rules and the Recommendations section use it, and the workflows only point to them.
         plugin = ROOT / "plugins" / "devflow"
         core = plugin / "scripts" / "devflow_core"
         references = plugin / "references"
         rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
-        design = rules[rules.index("### Design balance"):rules.index("### Recommendations")]
+        balance = (core / "common" / "design-balance.md").read_text(encoding="utf-8")
+        design = balance[balance.index("### Design balance"):]
         paragraphs = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", design))
                       if text.startswith("The usage context is")]
         self.assertEqual(len(paragraphs), 1)
-        self.assertEqual(" ".join(rules.split()).count("The usage context is"), 1)
+        self.assertEqual(" ".join(balance.split()).count("The usage context is"), 1)
+        self.assertNotIn("The usage context is", " ".join(rules.split()))
         for part in ("the people", "where it runs", "what crosses its boundary", "the data it handles",
                      "its scale", "unknown", "the wider one", "a departure from the plan"):
             self.assertIn(part, paragraphs[0])
@@ -384,7 +370,7 @@ class DistributionTests(unittest.TestCase):
                      references / "plan-workflow.md", references / "implement-workflow.md"):
             with self.subTest(path=path.name):
                 self.assertNotIn("The usage context is", " ".join(path.read_text(encoding="utf-8").split()))
-        report = " ".join(rules[rules.index("### What to report"):rules.index("### Design balance")].split())
+        report = " ".join(rules[rules.index("### What to report"):rules.index("### Recommendations")].split())
         self.assertIn("normal use under the usage context", report)
         recommendations = rules[rules.index("### Recommendations"):]
         rejections = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", recommendations))
@@ -430,16 +416,17 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(len(re.findall(heading, (core / "plan" / "reviewer.md").read_text(encoding="utf-8"))), 1)
         self.assertEqual(re.findall(heading, (core / "implement" / "reviewer.md").read_text(encoding="utf-8")), [])
         rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
-        design = rules[rules.index("### Design balance"):rules.index("### Recommendations")]
+        balance = (core / "common" / "design-balance.md").read_text(encoding="utf-8")
+        design = balance[balance.index("### Design balance"):]
         paragraphs = [part for part in design.split("\n\n") if part.startswith("The developer's policy is")]
         self.assertEqual(len(paragraphs), 1)
         for name in ("`CLAUDE.md`", "`AGENTS.md`"):
             self.assertIn(name, paragraphs[0])
-        self.assertNotIn("The developer's policy is", rules.replace(design, ""))
+        self.assertNotIn("The developer's policy is", rules + balance.replace(design, ""))
         # Every review that starts a reviewer is preceded by the sharing check, one paragraph in each
         # workflow on short lines (Devin's Read cuts long lines), which the review step points to.
         heading = "**Sharing check before each review.**"
-        parts = ("skip it at the review limit, where `next_reviewer` is null",
+        parts = ("skip it when `next_reviewer` is null",
                  "also the retry after a failed round",
                  "Read again, at that moment and in the run's workspace,",
                  "do not rely on what you read earlier in this conversation",
@@ -471,8 +458,13 @@ class DistributionTests(unittest.TestCase):
                 for part in (*parts, files, *restart):
                     self.assertIn(part, block)
                 self.assertTrue(all(len(line) < 400 for line in block.splitlines()))
-                line = next(line for line in text.splitlines() if pointer in line)
-                self.assertTrue(line.startswith(step))
+                # The step with its continuation lines.
+                lines = text.splitlines()
+                start = next(index for index, line in enumerate(lines) if line.startswith(step))
+                end = next((index for index in range(start + 1, len(lines)) if not lines[index].startswith("   ")),
+                           len(lines))
+                line = " ".join(lines[start:end])
+                self.assertIn(pointer, line)
                 # Only a failed round that returns the ready state retries, through the check for
                 # the newly selected reviewer; a paused_error follows its own instructions.
                 self.assertIn(f"When `review` returns `{state}` with a non-null `last_error`, that round failed", line)
@@ -481,17 +473,20 @@ class DistributionTests(unittest.TestCase):
                 self.assertNotIn("call `review` again without waiting for the human", text)
 
     def test_the_rules_for_every_reviewer_define_what_to_report_and_severity(self):
-        # The What to report section sits before Design balance in the one common
-        # rules file, defines each of the four severities exactly once, and the
-        # two sentences it replaced are gone from the per-flow reviewer.md files.
+        # The What to report section sits before Recommendations in the one common
+        # rules file (Design balance has its own file), defines each of the four
+        # severities exactly once, and the two sentences it replaced are gone from
+        # the per-flow reviewer.md files.
         core = ROOT / "plugins" / "devflow" / "scripts" / "devflow_core"
         rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
         headings = list(re.finditer(r"(?m)^### What to report$", rules))
         self.assertEqual(len(headings), 1)
-        design = re.search(r"(?m)^### Design balance$", rules)
-        self.assertIsNotNone(design)
-        self.assertLess(headings[0].start(), design.start())
-        section = rules[headings[0].end():design.start()]
+        following = re.search(r"(?m)^### Recommendations$", rules)
+        self.assertIsNotNone(following)
+        self.assertLess(headings[0].start(), following.start())
+        self.assertEqual(len(re.findall(r"(?m)^### Design balance$",
+                                        (core / "common" / "design-balance.md").read_text(encoding="utf-8"))), 1)
+        section = rules[headings[0].end():following.start()]
         for severity in ("critical", "high", "medium", "low"):
             labels = list(re.finditer(r"(?m)^- " + severity + r":", section))
             with self.subTest(severity=severity):
@@ -506,6 +501,15 @@ class DistributionTests(unittest.TestCase):
             for sentence in removed:
                 with self.subTest(flow=flow, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
+
+    def test_guides_and_skills_keep_lines_short(self):
+        # A host's file reader can cut a long line, so a paragraph is written on several lines.
+        plugin = ROOT / "plugins" / "devflow"
+        for pattern in ("references/*.md", "skills/*/SKILL.md", "codex-skills/*/SKILL.md", "devin-skills/*/SKILL.md"):
+            for path in sorted(plugin.glob(pattern)):
+                for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                    with self.subTest(path=path.relative_to(plugin).as_posix(), line=number):
+                        self.assertLessEqual(len(line), 1500)
 
     def test_removed_mechanisms_leave_no_names_in_the_plugin_code(self):
         # The tool limits, the reviewer isolation and their helpers were removed in
@@ -549,6 +553,28 @@ class DistributionTests(unittest.TestCase):
                 if match.group(0).casefold() not in allowed.get((relative, section), set()):
                     found.append((section, match.group(0)))
             with self.subTest(path=relative):
+                self.assertEqual(found, [])
+
+    def test_the_review_limit_settings_removed_in_0_21_0_leave_no_names(self):
+        # Only the removed-setting errors (with their test), the old runner fixture, the
+        # README's version notes and the validation history may name them.
+        removed = re.compile(r"max_reviews|max-reviews|review_limit_auto|limit-auto|limit_auto|auto_continue_fits"
+                             r"|serious_findings")
+        allowed = {"plugins/devflow/scripts/devflow_core/common/settings.py", "tests/common/test_common.py",
+                   "tests/fixtures/devflow_0_7_3.json", "tests/test_distribution.py", "docs/validation.md"}
+        names = release_files()
+        if names is None:
+            self.skipTest("not a Git checkout")
+        for name in names:
+            path = ROOT / name
+            if name in allowed or path.suffix not in {".py", ".md", ".json", ".yml"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            headings = [(m.start(), m.group(0)) for m in re.finditer(r"(?m)^## .*$", text)]
+            found = [match.group(0) for match in removed.finditer(text)
+                     if not (name == "README.md" and next((heading for at, heading in reversed(headings)
+                                                            if at < match.start()), "").startswith("## 0."))]
+            with self.subTest(path=name):
                 self.assertEqual(found, [])
 
     def test_hooks_that_block_or_run_for_every_tool_are_rejected(self):
@@ -775,14 +801,14 @@ class DistributionTests(unittest.TestCase):
             # All paths were generated and checked in this test, not untrusted ZIP input.
             archive.extractall(extracted)
         release = extracted / "devflow"
-        self.assertEqual(package.validate(release)["version"], "0.20.0")
+        self.assertEqual(package.validate(release)["version"], "0.21.0")
         independent = self.base / "devflow-only"
         shutil.copytree(release / "plugins" / "devflow", independent)
         self.assertFalse((independent / "shared").exists())
         result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), "--version"],
             cwd=self.base, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.20.0", result.stdout)
+        self.assertIn("0.21.0", result.stdout)
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
                 result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), flow, "--help"],

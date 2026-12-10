@@ -296,14 +296,10 @@ CHAINED_NEXT_STEP = (
 
 def _chained_result(project: Path, run_id: str, all_stores: dict[str, RunStore], host: str,
                     *, already_started: bool) -> dict:
-    """A chained start's result: the start result with ``next_step`` first. A rejoined run that
-    already waits at its review limit keeps that next step after the chained one."""
+    """A chained start's result: the start result with ``next_step`` first."""
     result = _start_result(project, "implement", run_id, all_stores, host)
-    steps = [CHAINED_NEXT_STEP.format(run_id=run_id)]
-    if "next_step" in result:
-        steps.append(result["next_step"])
-    rest = {key: value for key, value in result.items() if key != "next_step"}
-    return {"next_step": " ".join(steps), **rest, **({"already_started": True} if already_started else {})}
+    return {"next_step": CHAINED_NEXT_STEP.format(run_id=run_id), **result,
+            **({"already_started": True} if already_started else {})}
 
 
 def _chained_run(all_stores: dict[str, RunStore], plan_run_id: str, plan_hash: str) -> dict | None:
@@ -480,10 +476,12 @@ def flow_warnings(project: Path, host: str, plan_state: dict) -> list[str]:
     warnings = []
     if implement is not None and not implement["checks"]:
         warnings.append("Implement has no checks configured: every checkpoint will wait for human validation.")
-    if config.get("review_limit_auto") == "ask":
-        warnings.append('Plan review_limit_auto is "ask": the Plan review limit waits for the human.')
-    if implement is not None and implement["review_limit_auto"] == "ask":
-        warnings.append('Implement review_limit_auto is "ask": the Implement review limit waits for the human.')
+    if config["on_review_limit"] == "ask":
+        warnings.append('Plan on_review_limit is "ask": when the Plan review rounds are used up, the run waits for '
+                        "the human.")
+    if implement is not None and implement["on_review_limit"] == "ask":
+        warnings.append('Implement on_review_limit is "ask": when the Implement review rounds are used up, the run '
+                        "waits for the human.")
     if implement is not None and implement["binary_changes"] == "ask":
         warnings.append('Implement binary_changes is "ask": a checkpoint with binary changes that have no '
                         "recorded human inspection waits for the human.")
@@ -692,8 +690,7 @@ def status(project: Path, session: str | None, run_id: str | None, host: str) ->
         if info.format == "invalid":
             raise DevFlowError(f"Run {run_id} cannot be read: {info.error}")
         result = WORKFLOWS[flow].engine(project, host=host).status(run_id)
-        # The review limit's next step stays first (RunEngine.status puts it there).
-        return {**({"next_step": result["next_step"]} if "next_step" in result else {}), "flow": flow, **result}
+        return {"flow": flow, **result}
     record, record_error, current = None, None, None
     if session:
         try:

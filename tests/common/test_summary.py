@@ -3,8 +3,12 @@ import unittest
 
 from devflow_core.common import summary
 
-REVIEWERS = [{"id": "codex", "requested_model": "gpt-x", "requested_effort": "xhigh", "timeout_seconds": 1800},
-             {"id": "opencode", "requested_model": "deep", "requested_effort": "high", "timeout_seconds": 1800}]
+REVIEWERS = [{"id": "codex", "when": "every_round", "requested_model": "gpt-x", "requested_effort": "xhigh",
+              "timeout_seconds": 1800},
+             {"id": "opencode", "when": "every_round", "requested_model": "deep", "requested_effort": "high",
+              "timeout_seconds": 1800}]
+END_REVIEWER = {"id": "claude", "when": "end", "requested_model": "opus", "requested_effort": "high",
+                "timeout_seconds": 1800}
 
 
 def finding(identifier, severity="medium", action="accept", reason="Fixed in the next version."):
@@ -27,10 +31,11 @@ def review(number, reviewer, verdict="changes_required", findings=(), status="su
 def source(reviews, **extra):
     value = {"flow": "plan", "run_id": "20261105T000000Z-000000000000", "status": "exhausted",
              "pending_question": None, "created_at": "2026-11-05T00:00:00+00:00",
-             "finished_at": "2026-11-05T03:05:44+00:00", "review_count": len(reviews), "review_limit": 6,
+             "finished_at": "2026-11-05T03:05:44+00:00", "review_count": len(reviews), "review_rounds": 3,
+             "rounds_end": None,
              "reviewers": REVIEWERS, "current_version": {"id": "hash9", "label": "v005"},
              "latest_version_reviewed": False, "approving_current": [], "reviews": reviews,
-             "human_decisions": [], "human_acceptance": None, "automatic_decisions": [], "auto_acceptance": None}
+             "human_decisions": [], "human_acceptance": None}
     value.update(extra)
     return value
 
@@ -86,6 +91,23 @@ class BuildTests(unittest.TestCase):
         # codex passed last; opencode's latest succeeded review still has findings (one undecided).
         self.assertEqual(data["remaining_findings"], {"count": 2, "items": [
             {"reviewer_id": "opencode", "review_number": 2, "finding_ids": ["G1", "G2"]}]})
+
+    def test_the_rounds_used_their_end_and_the_end_stage(self):
+        reviews = [review(1, "codex", findings=[finding("F1")]), review(2, "opencode", "pass"),
+                   review(3, "codex", "pass"), review(4, "claude", "pass")]
+        ended = {"reason": "accepted", "review_count": 3, "version": "hash3"}
+        data = summary.build(source(reviews, reviewers=REVIEWERS + [END_REVIEWER], rounds_end=ended), "now")
+        self.assertEqual([entry["stage"] for entry in data["reviews"]], ["round", "round", "round", "end"])
+        self.assertEqual(data["rounds"], {"configured": 3, "used": 2, "every_round": ["codex", "opencode"],
+                                          "end_stage": ["claude"], "end": ended, "unreviewed_changes": True})
+        # A later review of the current version, or no change after the end, leaves nothing unreviewed.
+        for extra in ({"latest_version_reviewed": True}, {"current_version": {"id": "hash3", "label": "v002"}}):
+            with self.subTest(extra=extra):
+                self.assertFalse(summary.build(source(reviews, reviewers=REVIEWERS + [END_REVIEWER],
+                                                      rounds_end=ended, **extra), "now")["rounds"]["unreviewed_changes"])
+        # Before the rounds end every review is a round's, and the rounds used count started rounds.
+        open_rounds = summary.build(source(reviews[:3]), "now")
+        self.assertEqual((open_rounds["rounds"]["used"], open_rounds["rounds"]["end"]), (2, None))
 
     def test_tool_calls_and_question_kinds_are_copied(self):
         data = summary.build(source([review(1, "codex", "pass", tool_call_count=12)],
@@ -143,93 +165,55 @@ class RenderTests(unittest.TestCase):
                    finished_at=None, record=None)]
         return summary.render(summary.build(source(reviews, **extra), "2026-11-05T09:00:00+00:00"))
 
-    def test_an_auto_accepted_run_renders_its_own_status_record_and_decisions(self):
-        record = "limit-auto/0123456789abcdef0123456789abcdef-accept.json"
-        text = self.render(status="auto_accepted", auto_acceptance={
-            "record": record, "source": "review_limit_auto", "version": "hash9",
-            "accepted_at": "2026-11-05T03:05:44+00:00", "version_reviewed": False, "recommendation": "Accept."},
-            human_decisions=[decision(2, "review_budget", "continue")], automatic_decisions=[
-                {"at": "2026-11-05T02:00:00+00:00", "review_number": 4, "decision": "continue",
-                 "setting": "continue_accept", "review_limit_before": 4, "review_limit_after": 6,
-                 "recommendation": "Continue: codex's high finding is unreviewed.\n\n- F1 is fixed in v002.\n",
-                 "record": "limit-auto/a-continue.json"},
-                {"at": "2026-11-05T03:05:44+00:00", "review_number": 6, "decision": "accept",
-                 "setting": "continue_accept", "review_limit_before": 6, "review_limit_after": 6,
-                 "recommendation": "Accept.", "record": record}])
-        self.assertIn("- Status: auto_accepted — accepted at the review limit by the run's review_limit_auto setting "
-                      "following the host's recommendation, not approved by every reviewer", text)
-        self.assertIn(f"- Auto-accepted by the review_limit_auto setting following the host's recommendation "
-                      f"(record: {record}; accepted version not reviewed)", text)
-        # The automatic decisions are listed apart from the human's, after them, each with
-        # the recorded recommendation quoted line by line (a blank line stays a bare ">").
-        self.assertTrue(text.endswith(
-            "- Human decisions:\n"
-            "  - After 2 reviews, review_budget: continue (2026-11-05T03:05:44+00:00)\n"
-            "- Automatic decisions (review_limit_auto, not human answers):\n"
-            "  - After 4 reviews, review_budget: continue by setting continue_accept (limit 4 → 6) "
-            "(2026-11-05T02:00:00+00:00)\n"
-            "    Host's recommendation:\n"
-            "    > Continue: codex's high finding is unreviewed.\n"
-            "    >\n"
-            "    > - F1 is fixed in v002.\n"
-            "  - After 6 reviews, review_budget: accept by setting continue_accept (2026-11-05T03:05:44+00:00)\n"
-            "    Host's recommendation:\n"
-            "    > Accept.\n"))
+    def test_each_way_the_rounds_end_has_its_status_and_line(self):
+        for reason, status, ending in (
+                ("approved", "completed", "every every-round reviewer approved the same version"),
+                ("no_critical_high", "completed", "a round had no critical or high finding"),
+                ("accepted", "accepted", "the human accepted the version when the rounds were used up"),
+                ("auto_accepted", "auto_accepted", "the run's on_review_limit setting (accept) accepted the version "
+                                                   "when the rounds were used up")):
+            with self.subTest(reason=reason):
+                text = self.render(status=status, rounds_end={"reason": reason, "review_count": 2, "version": "hash9"})
+                self.assertIn(f"- Status: {summary.ENDED_TEXT[reason]}\n", text)
+                self.assertIn(f"- Rounds ended after review 2: {ending} (version v005)\n- End stage: none\n", text)
+        self.assertIn("- Status: auto_accepted — accepted by the run's on_review_limit setting (accept) when the "
+                      "rounds were used up, not approved by every reviewer\n",
+                      self.render(status="auto_accepted",
+                                  rounds_end={"reason": "auto_accepted", "review_count": 2, "version": "hash9"}))
+        # Approval of a version that changed afterwards says so.
+        self.assertIn("- Status: completed — every every-round reviewer approved the version the rounds ended with; "
+                      "it changed after that\n",
+                      self.render(status="completed", rounds_end={"reason": "approved", "review_count": 2,
+                                                                  "version": "hash2"}))
 
-    def test_an_accept_by_review_limit_auto_final_renders_its_setting_and_serious_findings(self):
-        record = "limit-auto/0123456789abcdef0123456789abcdef-accept.json"
-        reviews = [review(7, "codex", findings=[finding("F2", "medium"), finding("F3", "high"),
-                                                finding("F5", "critical")]),
-                   review(8, "opencode", findings=[finding("F2", "high", action="reject")])]
-        text = self.render(status="auto_accepted", reviews=reviews, auto_acceptance={
-            "record": record, "source": "review_limit_auto", "version": "hash9",
-            "accepted_at": "2026-11-05T03:05:44+00:00", "version_reviewed": True, "recommendation": "Continue.",
-            "recommended": "continue", "extra_reviews": 6}, automatic_decisions=[
-                {"at": "2026-11-05T03:05:44+00:00", "review_number": 8, "decision": "accept",
-                 "setting": "continue_accept", "review_limit_before": 8, "review_limit_after": 8,
-                 "recommendation": "Continue.", "record": record, "recommended": "continue", "extra_reviews": 6}])
-        serious = "codex (review 7: F3 high, F5 critical), opencode (review 8: F2 high)"
-        self.assertIn("- Status: auto_accepted — accepted at the review limit by the run's review_limit_auto_final "
-                      "setting because another round would exceed review_limit_auto_extra_reviews 6, not approved by "
-                      "every reviewer\n", text)
-        self.assertIn("- Auto-accepted by the review_limit_auto_final setting because another round would exceed "
-                      "review_limit_auto_extra_reviews 6; the host recommended continue; critical/high in the latest "
-                      f"succeeded reviews: {serious} (record: {record}; accepted version reviewed)\n", text)
-        # The same reviewers as the serious findings line.
-        self.assertIn("- Latest succeeded review with critical/high: codex (review 7), opencode (review 8); ", text)
-        self.assertTrue(text.endswith(
-            "- Automatic decisions (review_limit_auto, not human answers):\n"
-            "  - After 8 reviews, review_budget: accept by setting continue_accept with review_limit_auto_final "
-            "accept (another round would exceed review_limit_auto_extra_reviews 6; the host recommended continue) "
-            "(2026-11-05T03:05:44+00:00)\n"
-            "    Host's recommendation:\n"
-            "    > Continue.\n"))
-        # Without critical/high the list reads none.
-        text = self.render(status="auto_accepted", reviews=[review(8, "opencode", findings=[finding("F1")])],
-                           auto_acceptance={"record": record, "source": "review_limit_auto", "version": "hash9",
-                                            "accepted_at": "2026-11-05T03:05:44+00:00", "version_reviewed": False,
-                                            "recommendation": "Accept.", "recommended": "accept", "extra_reviews": 2})
-        self.assertIn("review_limit_auto_extra_reviews 2; the host recommended accept; critical/high in the latest "
-                      f"succeeded reviews: none (record: {record}; accepted version not reviewed)\n", text)
-
-    def test_the_serious_findings_line(self):
-        data = summary.build(source([review(1, "codex", findings=[finding("F1", "high", action="reject")]),
-                                     review(2, "opencode", status="failed", error="timed out")]), "now")
-        self.assertEqual(data["serious_findings"], {"reviewers": [{"reviewer_id": "codex", "review_number": 1}],
-                                                    "never_succeeded": ["opencode"]})
-        self.assertIn("- Latest succeeded review with critical/high: codex (review 1); never succeeded: opencode\n",
-                      summary.render(data))
-        self.assertIn("- Latest succeeded review with critical/high: none; never succeeded: none\n",
-                      self.render(reviews=[review(1, "codex", "pass"), review(2, "opencode", "pass")]))
+    def test_the_end_stage_rows_and_lines(self):
+        reviews = [review(1, "codex", "pass"), review(2, "opencode", "pass"),
+                   review(3, "claude", findings=[finding("F1", "high")])]
+        ended = {"reason": "approved", "review_count": 2, "version": "hash2"}
+        text = self.render(reviews=reviews, reviewers=REVIEWERS + [END_REVIEWER], status="completed",
+                           rounds_end=ended)
+        self.assertIn("- Rounds: 1 of 3 used (3 reviews; every round: codex, opencode; end stage: claude)\n"
+                      "- Rounds ended after review 2: every every-round reviewer approved the same version "
+                      "(version v001)\n"
+                      "- End stage: review 3 claude changes_required\n"
+                      f"- Unreviewed changes: {summary.UNREVIEWED_TEXT}\n", text)
+        self.assertIn("| 3 (end stage) | claude | v002 | changes_required | high 1; accept 1 |", text)
+        waiting = self.render(reviews=reviews[:2], reviewers=REVIEWERS + [END_REVIEWER], status="ready",
+                              rounds_end=ended, current_version={"id": "hash2", "label": "v001"})
+        self.assertIn("- End stage: not run yet\n- Time:", waiting)
 
     def test_the_fixed_form(self):
-        text = self.render(status="accepted", human_acceptance={
+        text = self.render(status="accepted", review_rounds=1,
+                           rounds_end={"reason": "accepted", "review_count": 2, "version": "hash9"}, human_acceptance={
             "event_ids": ["e1"], "answer": "Accept", "version": "hash9", "accepted_at": "2026-11-05T03:05:44+00:00",
             "record": "escalations/x-answer.json"}, human_decisions=[decision(2, "review_budget", "accept")])
         self.assertEqual(text, "\n".join([
             "## DevFlow review summary — plan run 20261105T000000Z-000000000000", "",
-            "- Status: accepted — accepted by the human at the review limit, not approved by every reviewer",
-            "- Reviews: 2 of limit 6; time: run 3:05:44, reviews 0:23:05 (1 review without recorded time)",
+            "- Status: accepted — accepted by the human when the rounds were used up, not approved by every reviewer",
+            "- Rounds: 1 of 1 used (2 reviews; every round: codex, opencode; end stage: none)",
+            "- Rounds ended after review 2: the human accepted the version when the rounds were used up (version v005)",
+            "- End stage: none",
+            "- Time: run 3:05:44, reviews 0:23:05 (1 review without recorded time)",
             "- Current version: v005, not reviewed; approvals: codex no, opencode no", "",
             "| # | Reviewer | Version | Result | Findings | Tool calls | Time |",
             "|---|---|---|---|---|---|---|",
@@ -241,7 +225,6 @@ class RenderTests(unittest.TestCase):
             "  - Review 2 (opencode): opencode exited with 1",
             "- Remaining findings (1):",
             "  - codex, review 1: F1 [high] correctness — plan.md:5: Do the right thing.\nOn two lines.",
-            "- Latest succeeded review with critical/high: codex (review 1); never succeeded: opencode",
             "- Human decisions:",
             "  - After 2 reviews, review_budget: accept (2026-11-05T03:05:44+00:00)"]) + "\n")
 
@@ -286,14 +269,14 @@ class RenderTests(unittest.TestCase):
 
     def test_empty_parts_say_none(self):
         text = self.render(reviews=[review(1, "codex", "pass")], status="completed",
+                           rounds_end={"reason": "approved", "review_count": 1, "version": "hash9"},
                            approving_current=["codex", "opencode"], latest_version_reviewed=True)
-        self.assertIn("- Status: completed — every reviewer approved the same version", text)
+        self.assertIn("- Status: completed — every every-round reviewer approved the same version", text)
         self.assertIn("- Current version: v005, reviewed; approvals: codex yes, opencode yes", text)
         self.assertIn("| 1 | codex | v000 | pass | none | unknown | 0:23:05 of 0:30:00 |", text)
         self.assertIn("- codex: gpt-x, xhigh (requested), cli 1.0; tokens: unknown (1 review without token counts)\n"
                       "- opencode: deep, high (requested), CLI unknown; tokens: unknown\n"
                       "- Failures: none\n- Remaining findings: none\n"
-                      "- Latest succeeded review with critical/high: none; never succeeded: opencode\n"
                       "- Human decisions: none\n", text)
         no_reviews = summary.render(summary.build(source([], current_version={"id": None, "label": "none (no plan yet)"}),
                                                   "now"))
@@ -348,7 +331,8 @@ class RenderTests(unittest.TestCase):
     def test_the_limit_question(self):
         text = self.render(status="awaiting_human", pending_question="review_budget", finished_at=None)
         self.assertIn("- Status: awaiting_human (review limit question)", text)
-        self.assertIn("- Reviews: 2 of limit 6; time: run 9:00:00, reviews 0:23:05", text)
+        self.assertIn("- Rounds: 1 of 3 used (2 reviews; every round: codex, opencode; end stage: none)\n"
+                      "- Time: run 9:00:00, reviews 0:23:05", text)
 
     def test_human_questions_only(self):
         text = self.render(reviews=[review(1, "codex", "human_required")])

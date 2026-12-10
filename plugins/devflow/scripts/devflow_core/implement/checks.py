@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import shutil
 import stat
-import subprocess
 
 from typing import BinaryIO
 

@@ -846,6 +846,8 @@ CLIS = {"codex": Codex(), "opencode": OpenCode(), "claude": Claude(), "devin": D
 
 #: What every reviewer is asked, whatever the workflow: added after its instructions.
 RULES = Path(__file__).with_name("reviewer-rules.md")
+#: The shared points of view, added after the rules and before any focus.
+DESIGN_BALANCE = Path(__file__).with_name("design-balance.md")
 
 #: The one follow-up request sent inside the same session when the answer checks refuse
 #: the answer: a template filled with the refusal's reason and the required output schema.
@@ -931,7 +933,8 @@ def prepare_review(config: dict, packet: bytes, work_dir: Path, schema_path: Pat
                    instructions_path: Path, *, cwd: Path, probe: dict, focus: tuple[str, ...] = ()) -> PreparedReview:
     """Pure preparation: validate the exact input before any artifact or reservation.
 
-    ``focus`` holds the reviewer's focus documents, added after the rules in order."""
+    ``focus`` holds the reviewer's focus documents, added after the rules and the
+    shared points of view, in order."""
     kind, prefix, model, effort, timeout = _config(config)
     if len(packet) > MAX_PACKET_BYTES:
         raise ReviewerError("Review packet exceeds byte limit; never truncate silently")
@@ -942,7 +945,8 @@ def prepare_review(config: dict, packet: bytes, work_dir: Path, schema_path: Pat
     schema = _read_text(schema_path, 262144)
     started = _utc_now().replace(microsecond=0)
     rules = fill_rules(_read_text(RULES, 262144), timeout, started)
-    instructions = _read_text(instructions_path, 262144).rstrip("\n") + "\n\n" + rules
+    instructions = (_read_text(instructions_path, 262144).rstrip("\n") + "\n\n" + rules.rstrip("\n") + "\n\n"
+                    + _read_text(DESIGN_BALANCE, 262144))
     for text in focus:
         instructions = instructions.rstrip("\n") + "\n\n" + text
     prompt = (instructions + "\n\n## Required output schema\n" + schema.rstrip("\n") +

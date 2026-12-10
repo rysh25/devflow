@@ -39,15 +39,15 @@ class LocalSettingsTests(unittest.TestCase):
     def test_precedence_arrays_and_member_merges(self):
         reviewers = self.config("plan")["reviewers"]
         reviewers[0]["model"] = "local-model"
-        atomic_json(self.shared, {"max_reviews": 3, "plan": {"max_reviews": 4,
+        atomic_json(self.shared, {"review_rounds": 3, "plan": {"review_rounds": 4,
                     "publish": {"directory": "plans", "filename": "shared-{run_id}"}},
                     "implement": {"snapshot": {"exclude": ["private/"]}}})
-        atomic_json(self.local, {"max_reviews": 5, "reviewers": reviewers,
-                    "plan": {"max_reviews": 6, "publish": {"filename": "local-{run_id}"}},
+        atomic_json(self.local, {"review_rounds": 5, "reviewers": reviewers,
+                    "plan": {"review_rounds": 6, "publish": {"filename": "local-{run_id}"}},
                     "implement": {"snapshot": {"include": ["src/**"]}}})
         plan = self.config("plan")
         implement = self.config("implement")
-        self.assertEqual((plan["max_reviews"], implement["max_reviews"]), (6, 5))
+        self.assertEqual((plan["review_rounds"], implement["review_rounds"]), (6, 5))
         self.assertEqual(plan["reviewers"], reviewers)
         self.assertEqual(plan["publish"], {"enabled": True, "directory": "plans", "filename": "local-{run_id}"})
         self.assertEqual(implement["snapshot"]["exclude"], ["private/"])
@@ -55,11 +55,11 @@ class LocalSettingsTests(unittest.TestCase):
         self.assertEqual(len(plan["reviewers"]), 2)
 
     def test_invalid_file_cannot_be_hidden_by_the_other_file(self):
-        for filename, bad in ((self.shared, {"plan": {"max_reviews": True}}),
+        for filename, bad in ((self.shared, {"plan": {"review_rounds": True}}),
                               (self.local, {"plan": {"publish": {"filename": "../bad"}}})):
             with self.subTest(filename=filename.name):
-                atomic_json(self.shared, {"plan": {"max_reviews": 6}})
-                atomic_json(self.local, {"plan": {"max_reviews": 4}})
+                atomic_json(self.shared, {"plan": {"review_rounds": 6}})
+                atomic_json(self.local, {"plan": {"review_rounds": 4}})
                 atomic_json(filename, bad)
                 with self.assertRaisesRegex(DevFlowError, filename.name):
                     self.config("plan")
@@ -86,37 +86,37 @@ class LocalSettingsTests(unittest.TestCase):
         for host in HOSTS:
             with self.subTest(host=host):
                 other = next(name for name in HOSTS if name != host)
-                atomic_json(self.shared, {"max_reviews": 3, "plan": {"max_reviews": 4,
+                atomic_json(self.shared, {"review_rounds": 3, "plan": {"review_rounds": 4,
                             "publish": {"directory": "plans", "filename": "shared-{run_id}"}},
-                            "implement": {"max_reviews": 5},
-                            "hosts": {host: {"max_reviews": 6, "plan": {"max_reviews": 7,
+                            "implement": {"review_rounds": 5},
+                            "hosts": {host: {"review_rounds": 6, "plan": {"review_rounds": 7,
                                              "publish": {"filename": f"{host}-{{run_id}}"}},
                                              "implement": {"snapshot": {"exclude": [f"{host}/"]},
                                                            "checks": [{"id": "shared-check", "argv": ["true"]}]}},
-                                      other: {"max_reviews": 90, "plan": {"max_reviews": 91},
+                                      other: {"review_rounds": 40, "plan": {"review_rounds": 41},
                                               "implement": {"snapshot": {"exclude": ["other/"]}}}}})
                 # Shared document alone: the host flow layer beats the host common layer.
-                self.assertEqual(self.config("plan", host)["max_reviews"], 7)
-                self.assertEqual(self.config("implement", host)["max_reviews"], 6)
-                atomic_json(self.local, {"max_reviews": 8, "plan": {"max_reviews": 9},
-                            "implement": {"max_reviews": 10},
-                            "hosts": {host: {"max_reviews": 11, "plan": {"max_reviews": 13},
-                                             "implement": {"max_reviews": 12,
+                self.assertEqual(self.config("plan", host)["review_rounds"], 7)
+                self.assertEqual(self.config("implement", host)["review_rounds"], 6)
+                atomic_json(self.local, {"review_rounds": 8, "plan": {"review_rounds": 9},
+                            "implement": {"review_rounds": 10},
+                            "hosts": {host: {"review_rounds": 11, "plan": {"review_rounds": 13},
+                                             "implement": {"review_rounds": 12,
                                                            "checks": [{"id": "local-check", "argv": ["true"]}]}},
-                                      other: {"implement": {"max_reviews": 92}}}})
+                                      other: {"implement": {"review_rounds": 42}}}})
                 plan = self.config("plan", host)
                 implement = self.config("implement", host)
                 # host common → host flow wins inside each document, local beats shared.
-                self.assertEqual(plan["max_reviews"], 13)
+                self.assertEqual(plan["review_rounds"], 13)
                 self.assertEqual(plan["publish"]["filename"], host + "-{run_id}")
                 self.assertEqual(plan["publish"]["directory"], "plans")
-                self.assertEqual(implement["max_reviews"], 12)
+                self.assertEqual(implement["review_rounds"], 12)
                 self.assertEqual(implement["snapshot"]["exclude"], [f"{host}/"])
                 # A checks array replaces wholesale; the shared one does not survive.
                 self.assertEqual([check["id"] for check in implement["checks"]], ["local-check"])
                 # The other host's values never apply; the launch host's blocks do.
-                self.assertEqual(self.config("plan", other)["max_reviews"], 9)
-                self.assertEqual(self.config("implement", other)["max_reviews"], 92)
+                self.assertEqual(self.config("plan", other)["review_rounds"], 9)
+                self.assertEqual(self.config("implement", other)["review_rounds"], 42)
                 self.shared.unlink()
                 self.local.unlink()
 
@@ -125,18 +125,18 @@ class LocalSettingsTests(unittest.TestCase):
         # with no host flow or later value, the host common value decides.
         for path in (self.shared, self.local):
             with self.subTest(path=path.name):
-                atomic_json(path, {"max_reviews": 3, "plan": {"max_reviews": 4},
-                                   "hosts": {"codex": {"max_reviews": 5}}})
-                self.assertEqual(self.config("plan", "codex")["max_reviews"], 5)
-                self.assertEqual(self.config("implement", "codex")["max_reviews"], 5)
+                atomic_json(path, {"review_rounds": 3, "plan": {"review_rounds": 4},
+                                   "hosts": {"codex": {"review_rounds": 5}}})
+                self.assertEqual(self.config("plan", "codex")["review_rounds"], 5)
+                self.assertEqual(self.config("implement", "codex")["review_rounds"], 5)
                 # A host without a block keeps the root flow value.
-                self.assertEqual(self.config("plan", "devin")["max_reviews"], 4)
+                self.assertEqual(self.config("plan", "devin")["review_rounds"], 4)
                 path.unlink()
 
     def test_empty_and_unselected_host_blocks_mean_no_override(self):
         atomic_json(self.shared, {"hosts": {"codex": {}, "claude": {"plan": {}}}})
         for host in HOSTS:
-            self.assertEqual(self.config("plan", host)["max_reviews"], 6)
+            self.assertEqual(self.config("plan", host)["review_rounds"], 3)
         # An unknown host name is a structural error even for a host it never selects.
         atomic_json(self.shared, {"hosts": {"bogus": {}}})
         with self.assertRaisesRegex(DevFlowError, "unknown launch host"):
@@ -146,11 +146,11 @@ class LocalSettingsTests(unittest.TestCase):
         # A bad value in a host that did not launch DevFlow, or in a different flow,
         # never reaches the selected configuration (unlike structural errors, which
         # always fail because they are properties of the file itself).
-        atomic_json(self.shared, {"plan": {"max_reviews": 0},
-                                  "hosts": {"claude": {"max_reviews": 0,
-                                                       "implement": {"max_reviews": 0}}}})
-        self.assertEqual(self.config("implement", "codex")["max_reviews"], 6)
-        self.assertEqual(self.config("implement", "devin")["max_reviews"], 6)
+        atomic_json(self.shared, {"plan": {"review_rounds": 0},
+                                  "hosts": {"claude": {"review_rounds": 0,
+                                                       "implement": {"review_rounds": 0}}}})
+        self.assertEqual(self.config("implement", "codex")["review_rounds"], 3)
+        self.assertEqual(self.config("implement", "devin")["review_rounds"], 3)
         with self.assertRaisesRegex(DevFlowError, "devflow.config.json: hosts.claude"):
             self.config("implement", "claude")
         with self.assertRaisesRegex(DevFlowError, "devflow.config.json: plan"):
@@ -168,7 +168,7 @@ class LocalSettingsTests(unittest.TestCase):
             (self.project / name).write_text("not JSON", encoding="utf-8")
         self.assertEqual(project_root(nested), self.project)   # found via .git only
         for host in HOSTS:
-            self.assertEqual(self.config("plan", host)["max_reviews"], 6)
+            self.assertEqual(self.config("plan", host)["review_rounds"], 3)
 
     def test_bad_values_name_the_file_and_the_layer(self):
         for path in (self.shared, self.local):
@@ -204,15 +204,15 @@ class LocalSettingsTests(unittest.TestCase):
                     path.unlink()
 
     def test_selected_host_layer_errors_name_their_position(self):
-        atomic_json(self.shared, {"hosts": {"codex": {"implement": {"max_reviews": 0}}}})
+        atomic_json(self.shared, {"hosts": {"codex": {"implement": {"review_rounds": 0}}}})
         with self.assertRaisesRegex(DevFlowError, "devflow.config.json: hosts.codex.implement"):
             self.config("implement", "codex")
         self.shared.unlink()
-        atomic_json(self.local, {"hosts": {"codex": {"max_reviews": 0}}})
+        atomic_json(self.local, {"hosts": {"codex": {"review_rounds": 0}}})
         with self.assertRaisesRegex(DevFlowError, "devflow.config.local.json: hosts.codex"):
             self.config("implement", "codex")
 
-    def test_reviewer_arrays_are_checked_when_written_and_against_the_effective_limit(self):
+    def test_reviewer_arrays_are_checked_when_written_and_against_the_effective_rounds(self):
         one = [_reviewer()]
         two = [*_reviewer_batch(2)]
         hundred = [*_reviewer_batch(100)]
@@ -225,36 +225,36 @@ class LocalSettingsTests(unittest.TestCase):
         atomic_json(self.shared, {"reviewers": hundred})
         with self.assertRaisesRegex(DevFlowError, "devflow.config.json"):
             self.config("plan", "devin")
-        # An inherited limit is matched against the array a later stage writes.
-        atomic_json(self.shared, {"max_reviews": 1, "reviewers": one,
+        # Inherited rounds are matched against the array a later stage writes.
+        atomic_json(self.shared, {"review_rounds": 50, "reviewers": one,
                                   "hosts": {"devin": {"reviewers": two}}})
-        with self.assertRaisesRegex(DevFlowError, "devflow.config.json: Configure"):
+        with self.assertRaisesRegex(DevFlowError, "devflow.config.json: review_rounds times"):
             self.config("plan", "devin")
-        # Limit and array may be written at different stages of one document.
-        atomic_json(self.shared, {"reviewers": two, "hosts": {"devin": {"max_reviews": 1}}})
-        with self.assertRaisesRegex(DevFlowError, "devflow.config.json: Configure"):
+        # Rounds and array may be written at different stages of one document.
+        atomic_json(self.shared, {"reviewers": two, "hosts": {"devin": {"review_rounds": 50}}})
+        with self.assertRaisesRegex(DevFlowError, "devflow.config.json: review_rounds times"):
             self.config("plan", "devin")
         # The effective values of the local document are matched once, at its end.
-        atomic_json(self.shared, {"max_reviews": 1, "reviewers": one})
-        atomic_json(self.local, {"max_reviews": 2, "reviewers": two})
-        self.assertEqual(self.config("plan", "devin")["max_reviews"], 2)
-        # A later document's limit can legitimately constrain a host layer's array.
-        atomic_json(self.local, {"plan": {"max_reviews": 1}})
+        atomic_json(self.shared, {"review_rounds": 50, "reviewers": one})
+        atomic_json(self.local, {"review_rounds": 49, "reviewers": two})
+        self.assertEqual(self.config("plan", "devin")["review_rounds"], 49)
+        # A later document's rounds can legitimately constrain a host layer's array.
+        atomic_json(self.local, {"plan": {"review_rounds": 50}})
         atomic_json(self.shared, {"hosts": {"codex": {"reviewers": one}}})
         config = self.config("plan", "codex")
         self.assertEqual(len(config["reviewers"]), 1)
-        self.assertEqual(config["max_reviews"], 1)
-        # A pair over budget at an early stage is valid once a later stage of the
-        # same document replaces the array: count-vs-limit runs on the effective value.
+        self.assertEqual(config["review_rounds"], 50)
+        # A pair past the ceiling at an early stage is valid once a later stage of the
+        # same document replaces the array: the ceiling check runs on the effective value.
         atomic_json(self.local, {})
-        atomic_json(self.shared, {"max_reviews": 1, "reviewers": two,
+        atomic_json(self.shared, {"review_rounds": 50, "reviewers": two,
                                   "hosts": {"codex": {"reviewers": one}}})
         config = self.config("plan", "codex")
         self.assertEqual(len(config["reviewers"]), 1)
-        self.assertEqual(config["max_reviews"], 1)
+        self.assertEqual(config["review_rounds"], 50)
         atomic_json(self.shared, {})
-        atomic_json(self.local, {"max_reviews": 1, "reviewers": two})
-        with self.assertRaisesRegex(DevFlowError, "devflow.config.local.json: Configure"):
+        atomic_json(self.local, {"review_rounds": 50, "reviewers": two})
+        with self.assertRaisesRegex(DevFlowError, "devflow.config.local.json: review_rounds times"):
             self.config("plan", "devin")
 
     def test_host_snapshot_patterns_are_validated_before_a_local_overlay_but_root_stays_compatible(self):
@@ -273,10 +273,10 @@ class LocalSettingsTests(unittest.TestCase):
                 self.assertIn("source.py", result["files"])
 
     def test_root_flow_schema_version_one_stays_compatible(self):
-        atomic_json(self.shared, {"plan": {"schema_version": 1, "max_reviews": 3},
+        atomic_json(self.shared, {"plan": {"schema_version": 1, "review_rounds": 4},
                                   "implement": {"schema_version": 1}})
-        self.assertEqual(self.config("plan")["max_reviews"], 3)
-        self.assertEqual(self.config("implement")["max_reviews"], 6)
+        self.assertEqual(self.config("plan")["review_rounds"], 4)
+        self.assertEqual(self.config("implement")["review_rounds"], 3)
 
     def test_directory_reparse_and_read_errors_name_the_file(self):
         for path in (self.shared, self.local):
