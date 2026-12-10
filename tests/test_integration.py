@@ -166,8 +166,8 @@ class BundleContractTests(unittest.TestCase):
                     documents = read_project_settings(project, "claude", ("plan", "implement"))
                     plan = load_plan_config(documents, PLAN_WORKFLOW)
                     implement = load_build_config(documents, BUILD_WORKFLOW)
-                    self.assertEqual(plan["max_reviews"], 6)
-                    self.assertEqual(implement["max_reviews"], 6)
+                    self.assertEqual(plan["review_rounds"], 3)
+                    self.assertEqual(implement["review_rounds"], 3)
                     self.assertNotIn("checks", plan)
                     self.assertNotIn("grill_skill", implement)
             self.assertFalse((project / ".devflow").exists())
@@ -431,7 +431,7 @@ class HookCliEngineTests(FlowFixture):
                 self.assertEqual(self.engine.status(self.run_id)["status"], "awaiting_human")
 
     def test_accept_through_the_runner_ends_the_run_as_accepted(self):
-        self.config["max_reviews"] = 2
+        self.config["review_rounds"] = 1
         write_json(self.project / "devflow.config.json", {"schema_version": 1, "implement": self.config})
         self.ready_review()
         with patch("devflow_core.implement.engine.run_review", side_effect=review_pass):

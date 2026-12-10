@@ -9,7 +9,8 @@ tools in the project (your working directory, also given as the packet's
 `project`), and look things up on the web, for example library and API behavior,
 versions, or standards. Do not implement the plan. When a finding relies on a
 web page or a project file, put its URL or path in the finding's `evidence`.
-The rules for every DevFlow reviewer come after these instructions.
+The rules for every DevFlow reviewer, then the shared points of view (the
+Design balance section), come after these instructions.
 
 Preserve explicit human decisions. Do not invent requirements, evidence, files,
 or a consensus. For a defect, give its precise plan `location`, the `evidence`

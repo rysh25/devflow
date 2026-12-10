@@ -11,11 +11,8 @@ from uuid import uuid4
 from ..common.errors import CaptureError, DevFlowError
 from ..common.hosts import host_profile
 from ..common.paths import path_key
-from ..common.review import (LIMIT_AUTO_EXTRA_KEY, LIMIT_AUTO_FINAL_KEY, LIMIT_AUTO_KEY, LIMIT_AUTO_SOURCE,
-                             LIMIT_DECISIONS, REVIEW_BUDGET, accept_entry, after_review_failure, all_approved,
-                             ask_at_limit, automatic_decisions, check_auto_accept, check_limit_auto, decide_at_limit,
-                             final_accept_warning, final_fields, limit_auto_records, next_reviewer,
-                             serious_findings_text)
+from ..common.review import (END_STATUS, LIMIT_DECISIONS, REVIEW_BUDGET, after_review_failure, at_limit,
+                             close_rounds, decide_at_limit, next_reviewer, schedule)
 from ..common.reviewers import preflight, prepare_review, recorded_cli_version, review_tokens, run_review
 from ..common.engine import RunEngine
 from ..common.focus import texts as focus_texts
@@ -56,9 +53,10 @@ def count_lines(before: str, after: str) -> tuple[int, int]:
 
 ACCEPTED_WARNING = ("Accepted by the human at the review limit without approval from every reviewer. "
                     "Inspect remaining findings and whether the final revision was reviewed.")
-AUTO_ACCEPTED_WARNING = ("Accepted at the review limit by the run's review_limit_auto setting following the host's "
-                         "recommendation, without approval from every reviewer. "
-                         "Inspect remaining findings and whether the final revision was reviewed.")
+AUTO_ACCEPTED_WARNING = ("Accepted at the review limit by the run's on_review_limit setting (accept), without approval "
+                         "from every reviewer. Inspect remaining findings and whether the final revision was reviewed.")
+#: The approval basis a published plan's record names, by the run's ending status.
+APPROVAL = {"completed": "reviewers", "accepted": "human", "auto_accepted": "config"}
 
 
 def _matches(path: Path, expected: str) -> bool:
@@ -110,40 +108,6 @@ def human_decisions(state: dict, read) -> tuple[list[dict], dict | None]:
     return decisions, acceptance
 
 
-def _auto_acceptance_entry(state: dict, store, entries: list[tuple[str, dict]] | None = None) -> dict | None:
-    """The summary entry of the committed automatic accept record, verified, or None.
-
-    The record must still name the current plan and the same reviewed/unreviewed
-    fact the state holds — and the frozen config record and the registered
-    current-plan artifact must be exactly what was accepted. A record that
-    disagrees is reported through the caller, never presented as the basis of
-    acceptance.
-    """
-    found = accept_entry(limit_auto_records(state, store) if entries is None else entries)
-    if found is None:
-        return None
-    name, record = found
-    stored = store.record_json(state, "config.json")
-    check_limit_auto(stored)
-    check_limit_auto(state["config"])
-    current = state.get("current_plan")
-    if (stored != state["config"]
-            or not current or state["artifacts"].get(current) != state["plan_hash"]
-            or record["version"] != state["plan_hash"]
-            or record["version_reviewed"] != bool(state["final_plan_reviewed"])):
-        raise DevFlowError(f"Invalid or mismatched automatic accept record: {name}")
-    store.record(state, current)  # The registered current plan exists and hashes to the accepted version.
-    return {"record": name, "source": LIMIT_AUTO_SOURCE, "version": record["version"],
-            "accepted_at": record["decided_at"], "version_reviewed": record["version_reviewed"],
-            "recommendation": record["recommendation"], **final_fields(record)}
-
-
-def _auto_approval(auto: dict) -> str:
-    """The approval basis of an automatic accept: ``config_final`` when the run's
-    review_limit_auto_final accepted (record 2), else ``config_recommendation``."""
-    return "config_final" if "recommended" in auto else "config_recommendation"
-
-
 def summary_source(store, state: dict) -> dict:
     """This plan run in the shape of ``common.summary`` (see that module)."""
     run = store.run_dir(state["run_id"])
@@ -188,7 +152,6 @@ def summary_source(store, state: dict) -> dict:
                 entry["fix"] = {"summary": reflection["summary"], "version_change": change, "file_changes": None}
         reviews.append(entry)
     decisions, acceptance = human_decisions(state, read)
-    automatic = limit_auto_records(state, store)
     if state["plan_version"] is None:
         current, approving = {"id": None, "label": "none (no plan yet)"}, []
     else:
@@ -198,13 +161,14 @@ def summary_source(store, state: dict) -> dict:
         "flow": "plan", "run_id": state["run_id"], "status": state["status"],
         "pending_question": ((state["escalation"] or {}).get("detail") or {}).get("kind"),
         "created_at": state["created_at"], "finished_at": state["finished_at"],
-        "review_count": state["review_count"], "review_limit": state["review_limit"],
-        "reviewers": [{"id": r["id"], "requested_model": r["model"], "requested_effort": r["effort"],
-                       "timeout_seconds": r["timeout_seconds"]} for r in state["config"]["reviewers"]],
+        "review_count": state["review_count"], "review_rounds": state["review_rounds"],
+        "rounds_end": state["rounds_end"],
+        "reviewers": [{"id": r["id"], "when": r.get("when", "every_round"), "requested_model": r["model"],
+                       "requested_effort": r["effort"], "timeout_seconds": r["timeout_seconds"]}
+                      for r in state["config"]["reviewers"]],
         "current_version": current, "latest_version_reviewed": bool(state["final_plan_reviewed"]),
         "approving_current": approving, "reviews": reviews, "human_decisions": decisions,
-        "human_acceptance": acceptance, "automatic_decisions": automatic_decisions(automatic),
-        "auto_acceptance": _auto_acceptance_entry(state, store, automatic)}
+        "human_acceptance": acceptance}
 
 
 class Engine(RunEngine):
@@ -215,9 +179,6 @@ class Engine(RunEngine):
 
     def _before_dispatch(self, state):
         state["last_error"] = None
-
-    def _check_auto_acceptance(self, state, entries):
-        _auto_acceptance_entry(state, self.store, entries)
 
     def _status_details(self, state: dict, result: dict) -> None:
         result.pop("transcript_marker", None)
@@ -346,9 +307,9 @@ class Engine(RunEngine):
         state = self._state(run_id)
         if state["status"] != "ready":
             raise DevFlowError(f"Review requires status ready, not {state['status']}.")
-        # At the review limit no reviewer starts; the request asks the human instead.
-        provider = (next_reviewer(state["config"]["reviewers"], state["review_count"], state["review_limit"])
-                    if state["review_count"] < state["review_limit"] else None)
+        # When the rounds are used up or over, no reviewer may start: the request asks the
+        # human, ends the rounds by the run's setting, or ends the run.
+        provider = next_reviewer(state, state["review_count"])
         # A missing or unsupported reviewer CLI must not consume an attempt.
         probe = preflight(provider, cwd=self.project) if provider else None
 
@@ -357,11 +318,17 @@ class Engine(RunEngine):
             if state["status"] != "ready":
                 raise DevFlowError(f"Review requires status ready, not {state['status']}.")
             approved = {item["provider"] for item in state["passes"] if item["plan_hash"] == state["plan_hash"]}
-            if ask_at_limit(state, state["review_count"], approved, state["plan_hash"],
-                            lambda reason, questions: self._escalate(
-                                state, {"reason": reason, "questions": questions}, "ready", REVIEW_BUDGET)):
+            kind, reviewer = schedule(state, state["review_count"])
+            if kind == "limit":
+                at_limit(state, state["review_count"], approved, state["plan_hash"],
+                         lambda reason, questions: self._escalate(
+                             state, {"reason": reason, "questions": questions}, "ready", REVIEW_BUDGET))
+                self._end_if_done(state)
                 return None
-            if next_reviewer(state["config"]["reviewers"], state["review_count"], state["review_limit"]) != provider:
+            if kind == "done":
+                self._end_if_done(state)
+                return None
+            if reviewer != provider:
                 raise DevFlowError("The run changed during the reviewer check; inspect status and retry.")
             number = state["review_count"] + 1
             relative_dir = f"reviews/{number:02d}"
@@ -413,7 +380,9 @@ class Engine(RunEngine):
                                    if reason else record)
             state["status"] = status
             return
-        providers = state["config"]["reviewers"]
+        # The earlier reviews, read before this review's record is registered (as above).
+        earlier = {entry["number"]: entry for entry in self._reviews(state, with_reviews=True)
+                   if entry["number"] < number}
         wrapper = {"schema_version": 2, "number": number, "provider": provider["id"], "plan_hash": state["plan_hash"],
                    "requested_model": provider["model"], "requested_effort": provider["effort"], "result": review,
                    "activity": result["activity"], **attempt}
@@ -423,9 +392,13 @@ class Engine(RunEngine):
         state["final_plan_reviewed"] = True
         if review["verdict"] == "pass":
             state["passes"].append({"provider": provider["id"], "plan_hash": state["plan_hash"], "number": number})
-            approved = {item["provider"]: item["plan_hash"] for item in state["passes"] if item["plan_hash"] == state["plan_hash"]}
-            # At the review limit, the next review request asks the human.
-            state["status"] = "completed" if all_approved(providers, approved, state["plan_hash"]) else "ready"
+        approved = {item["provider"] for item in state["passes"] if item["plan_hash"] == state["plan_hash"]}
+        close_rounds(state, number, state["plan_hash"], approved,
+                     lambda n: review["findings"] if n == number else
+                     (earlier[n]["review"]["findings"] if earlier[n]["status"] == "succeeded" else None))
+        if review["verdict"] == "pass":
+            state["status"] = "ready"
+            self._end_if_done(state)
             self._artifact(state, f"{relative_dir}/reflection.json", json_bytes({
                 "review_number": number, "summary": "No findings; plan unchanged.", "decisions": [],
                 "plan_hash": state["plan_hash"], "previous_plan_hash": state["plan_hash"], "changed": False,
@@ -481,9 +454,15 @@ class Engine(RunEngine):
                                "previous_plan_version": previous_version, "plan_version": state["plan_version"],
                                "lines_added": added, "lines_removed": removed})
             self._artifact(state, f"reviews/{review['number']:02d}/reflection.json", json_bytes(reflection))
-            state["status"] = "ready"  # At the review limit, the next review request asks the human.
+            state["status"] = "ready"
+            self._end_if_done(state)
             self._save(state)
         return self.status(run_id)
+
+    def _end_if_done(self, state: dict) -> None:
+        """End the run, as the rounds ended, once the rounds and the end stage are over."""
+        if state["status"] == "ready" and schedule(state, state["review_count"])[0] == "done":
+            state["status"] = END_STATUS[state["rounds_end"]["reason"]]
 
     def _escalate(self, state: dict, reason: dict, return_status: str, kind: str) -> None:
         """Ask the human. Every question records its kind (as in implement) and the
@@ -544,45 +523,12 @@ class Engine(RunEngine):
             self._artifact(state, f"escalations/{escalation['id']}-answer.json", json_bytes(value))
             state["resolved_escalations"].append({"id": escalation["id"], "review_number": review_number})
             if budget:
-                decide_at_limit(state, value["decision"], escalation["return_status"])
+                decide_at_limit(state, value["decision"], escalation["return_status"], state["review_count"],
+                                state["plan_hash"])
+                self._end_if_done(state)
             else:
                 state["status"] = escalation["return_status"]
             state["escalation"] = None
-            self._save(state)
-        return self.status(run_id)
-
-    def limit_auto(self, run_id: str, escalation_id: str, decision: str, recommendation_file: Path,
-                   session: str | None = None) -> dict:
-        """Apply the host's recommendation (continue or accept) to the open review limit
-        question when the run's frozen review_limit_auto setting allows it.
-
-        Never a human answer: the decision and the recommendation are recorded in
-        ``limit-auto/``, not as a resolved escalation. Once the automatic extra
-        reviews are used up, review_limit_auto_final ``accept`` accepts a
-        recommendation to continue or accept (``check_auto_accept``). Any refusal
-        leaves the run and its question unchanged.
-        """
-        with self._lock(run_id):
-            state = self._state(run_id)
-            if session != state["owner_session"]:
-                raise DevFlowError("Only the session that owns the run may apply its review limit setting.")
-            escalation, applied, final_eligible = self._limit_auto_request(state, escalation_id, decision)
-            recommendation = checked_text(self._draft(run_id, recommendation_file))
-            self._verify(state)
-            recommended = None
-            if applied == "accept":
-                read = lambda relative: self.store.record_json(state, relative)
-                if not any(outcome == "succeeded" for _, _, outcome, _ in review_records(state, read)):
-                    raise DevFlowError("Cannot accept automatically: no review succeeded. "
-                                       "Ask the human the review limit question.")
-                current = state["current_plan"]
-                if not current or state["artifacts"].get(current) != state["plan_hash"]:
-                    raise DevFlowError("The current plan record is missing or does not match the plan hash; "
-                                       "the setting cannot accept it.")
-                self.store.record(state, current)  # Verified, hash-matched immutable bytes.
-                recommended = check_auto_accept(summary_source(self.store, state), decision, final_eligible)
-            self._apply_limit_auto(state, escalation, applied, recommendation, state["plan_hash"],
-                                   bool(state["final_plan_reviewed"]), session, recommended)
             self._save(state)
         return self.status(run_id)
 
@@ -612,28 +558,22 @@ class Engine(RunEngine):
 
         Review completion and publication are deliberately separate facts. A
         filesystem error cannot turn into a successful export or reopen reviews.
-        The plan is published when every reviewer approved it (completed), the
-        human accepted it at the review limit (accepted), or the run's settings
-        accepted it there (auto_accepted); the approval record beside it says which. This method never commits to Git and never starts
-        implementation.
+        The plan is published once its review rounds ended and the end stage is over:
+        by the run's rounds_end_when (completed), by the human (accepted) or by the
+        run's on_review_limit accept (auto_accepted); the approval record beside it
+        says which, and whether changes after the rounds ended were reviewed. This
+        method never commits to Git and never starts implementation.
         """
         with self._lock(run_id):
             state = self._state(run_id)
             self._verify(state)
-            approvals = {item["provider"]: item["plan_hash"] for item in state["passes"]
-                         if item["plan_hash"] == state["plan_hash"]}
             acceptance = human_decisions(state, lambda relative: self.store.record_json(state, relative))[1]
-            reviewed = (state["status"] == "completed" and state["final_plan_reviewed"]
-                        and all_approved(state["config"]["reviewers"], approvals, state["plan_hash"]))
-            accepted = (state["status"] == "accepted" and acceptance is not None
-                        and acceptance["version"] == state["plan_hash"])
-            auto = _auto_acceptance_entry(state, self.store)
-            auto_accepted = (state["status"] == "auto_accepted" and auto is not None
-                             and auto["version"] == state["plan_hash"])
-            if not (reviewed or accepted or auto_accepted):
-                raise DevFlowError("Only the identical plan approved by every reviewer, or the plan the human "
-                                   "accepted at the review limit, or the plan the run's review_limit_auto settings "
-                                   "accepted at the review limit, can be published.")
+            ended = state["rounds_end"]
+            if (state["status"] not in ("completed", "accepted", "auto_accepted") or ended is None
+                    or END_STATUS[ended["reason"]] != state["status"]
+                    or (state["status"] == "accepted" and acceptance is None)):
+                raise DevFlowError("Only a plan whose review rounds ended and whose end stage is over "
+                                   "(completed, accepted or auto_accepted) can be published.")
             if not state["config"]["publish"]["enabled"]:
                 return self.status(run_id)
             publication = dict(state.get("publication", {}))
@@ -676,7 +616,7 @@ class Engine(RunEngine):
                         # The approval record is made once, with the intent, before anything is written
                         # outside the run; a resumed publication writes the same bytes.
                         self._artifact(state, "approval.md",
-                                       self._approval_record(state, publication, acceptance, auto).encode("utf-8"))
+                                       self._approval_record(state, publication, acceptance).encode("utf-8"))
                         # Persist intent before writing outside the run directory.
                         self._save(state)
                     no_symlinks(target)
@@ -707,7 +647,7 @@ class Engine(RunEngine):
                         raise DevFlowError("The exported approval record changed during publication.")
                     # Whether a receipt exists is decided by the committed records, never by a
                     # file a stopped save may have left.
-                    basis = "reviewers" if reviewed else (_auto_approval(auto) if auto_accepted else "human")
+                    basis = APPROVAL[state["status"]]
                     if "publication.json" in state["artifacts"]:
                         receipt = read_json(run / "publication.json")
                         if (receipt.get("path") != publication["path"] or receipt.get("plan_hash") != state["plan_hash"]
@@ -762,49 +702,45 @@ class Engine(RunEngine):
                         continue
         return taken
 
-    def _approval_record(self, state: dict, publication: dict, acceptance: dict | None, auto: dict | None) -> str:
+    def _approval_record(self, state: dict, publication: dict, acceptance: dict | None) -> str:
         """The approval record published beside the plan (fixed English Markdown)."""
         data = summary.build(summary_source(self.store, state), now())
-        remaining, config = data["remaining_findings"]["count"], state["config"]
-        if state["status"] == "auto_accepted":
-            approval = _auto_approval(auto)
-            approved_by = (f"config ({LIMIT_AUTO_KEY}: {config[LIMIT_AUTO_KEY]}) following the host's "
-                           f"recommendation (record {auto['record']})")
-            if approval == "config_final":
-                approved_by = (f"config ({LIMIT_AUTO_KEY}: {config[LIMIT_AUTO_KEY]}, {LIMIT_AUTO_FINAL_KEY}: "
-                               f"{config[LIMIT_AUTO_FINAL_KEY]}) because another round would exceed "
-                               f"{LIMIT_AUTO_EXTRA_KEY} {auto['extra_reviews']}; the host recommended "
-                               f"{auto['recommended']} (record {auto['record']})")
-        elif state["status"] == "accepted":
-            approval = "human"
+        approval = APPROVAL[state["status"]]
+        if approval == "human":
             approved_by = f"human (AskUserQuestion answer event {', '.join(acceptance['event_ids'])})"
+        elif approval == "config":
+            approved_by = "config (on_review_limit: accept)"
+        elif state["rounds_end"]["reason"] == "approved":
+            approved_by = ", ".join(data["rounds"]["every_round"])
         else:
-            approval, approved_by = "reviewers", ", ".join(r["id"] for r in state["config"]["reviewers"])
+            approved_by = (f"{', '.join(data['rounds']['every_round'])} "
+                           "(a round without critical or high findings, not approval by every reviewer)")
+        # The succeeded reviews that saw the published version, by number and reviewer.
+        seen = [f"review {entry['number']} {entry['reviewer_id']}" for entry in data["reviews"]
+                if entry["status"] == "succeeded" and entry["version"]["id"] == state["plan_hash"]]
+        seen_by = f"yes ({', '.join(seen)})" if state["final_plan_reviewed"] else "no"
         lines = ["# DevFlow plan approval record", "",
-                 "This file records how the plan beside it was approved. The plan file is the exact approved "
-                 "bytes and is not changed by DevFlow.", "",
+                 "This file records how the plan beside it was approved. The approval is for the version "
+                 "when the review rounds ended; a fix after it is in the published version, which the "
+                 "\"Last version reviewed\" line covers. The plan file is the exact published bytes named "
+                 "below and is not changed by DevFlow.", "",
                  f"- Plan: {PurePosixPath(publication['path']).name}",
                  f"- Approval: {approval}",
-                 f"- Approved by: {approved_by}",
-                 f"- Approved plan SHA-256: {state['plan_hash']}",
+                 f"- Approved by (version when the rounds ended): {approved_by}",
+                 f"- Published plan SHA-256: {state['plan_hash']}",
                  f"- Run ID: {state['run_id']}",
                  f"- Approved at: {state['finished_at']}",
                  f"- Published at: {publication['intent_at']}",
-                 f"- Reviews: {state['review_count']} (limit {state['review_limit']})",
-                 f"- Remaining findings: {remaining}",
-                 f"- Last version reviewed: {'yes' if state['final_plan_reviewed'] else 'no'}"]
+                 *summary.rounds_lines(data),
+                 f"- Version when the rounds ended (SHA-256): {state['rounds_end']['version']}",
+                 f"- Remaining findings: {data['remaining_findings']['count']}",
+                 f"- Last version reviewed: {seen_by}"]
         if approval == "human":
-            lines.append("- Note: accepted by the human at the review limit, not approved by every reviewer.")
-        elif approval == "config_recommendation":
-            lines.append("- Note: accepted at the review limit by the run's review_limit_auto setting following "
-                         "the host's recommendation, not approved by every reviewer.")
-        elif approval == "config_final":
-            lines.append("- Critical/high in the latest succeeded reviews: "
-                         + serious_findings_text(data["serious_findings"]["reviewers"], data["reviews"]))
-            lines.append("- Note: accepted at the review limit by the run's review_limit_auto_final setting after the "
-                         "automatic extra reviews were used up; not approved by every reviewer. The host's "
-                         "recommendation, with its reasons (such as fixes no later review saw), is in the record "
-                         "named above.")
+            lines.append("- Note: accepted by the human when the review rounds were used up, not approved by every "
+                         "reviewer.")
+        elif approval == "config":
+            lines.append("- Note: accepted by the run's on_review_limit setting when the review rounds were used up, "
+                         "not approved by every reviewer.")
         return "\n".join(lines) + "\n"
 
     def report(self, run_id: str) -> dict:
@@ -812,8 +748,6 @@ class Engine(RunEngine):
         self._verify(state)
         value = self.status(run_id)
         value.pop("review_summary_markdown", None)
-        # Shown, never written: the next step is for the host reading this result.
-        next_step = value.pop("next_step", None)
         try:
             data = summary.build(summary_source(self.store, state), now())
             value.update(review_summary=data, review_summary_error=None)
@@ -821,19 +755,17 @@ class Engine(RunEngine):
             data = None
             value.update(review_summary=None, review_summary_error=f"The review summary cannot be built: {exc}")
         value["human_acceptance"] = human_decisions(state, lambda relative: self.store.record_json(state, relative))[1]
-        value["auto_acceptance"] = _auto_acceptance_entry(state, self.store)
         value["converged"] = state["status"] == "completed"
         # Every warning that applies is kept, in this order, in the one warning string.
         warnings = []
         if state["status"] == "accepted":
             warnings.append(ACCEPTED_WARNING)
         elif state["status"] == "auto_accepted":
-            auto = value["auto_acceptance"]
-            warnings.append((final_accept_warning(auto, data) if auto and "recommended" in auto
-                             else AUTO_ACCEPTED_WARNING)
-                            + ("" if state["final_plan_reviewed"] else " The accepted version was never reviewed."))
+            warnings.append(AUTO_ACCEPTED_WARNING)
         elif not value["converged"]:
             warnings.append("Not a converged plan. Inspect remaining findings, errors, and whether the final revision was reviewed.")
+        if data is not None and data["rounds"]["unreviewed_changes"]:
+            warnings.append(summary.UNREVIEWED_TEXT)
         value["published_plan"] = None
         value["published_plan_matches_at_report"] = None
         value["published_approval"] = None
@@ -865,4 +797,4 @@ class Engine(RunEngine):
         if data is not None:
             # Shown, never written: the Markdown is rendered from the data each time.
             value.update(review_summary=data, review_summary_markdown=summary.render(data))
-        return value if next_step is None else {"next_step": next_step, **value}
+        return value

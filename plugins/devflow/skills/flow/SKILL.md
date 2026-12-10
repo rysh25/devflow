@@ -1,7 +1,7 @@
 ---
 name: flow
 description: Run DevFlow Plan from an explicit user request and, in the same conversation, continue into DevFlow Implement with the published plan when Plan ends with an approved, published plan. Stops where the human is needed or where a chained start is not possible.
-argument-hint: "[--max-reviews N] [--reviewer AGENT MODEL EFFORT ...] [--interview-auto ask|recommended] -- <request>"
+argument-hint: "[--review-rounds N] [--reviewer AGENT MODEL EFFORT ...] [--interview-auto ask|recommended] -- <request>"
 disable-model-invocation: true
 allowed-tools: Bash(uv --no-cache run --offline --no-project --no-config --no-python-downloads "${CLAUDE_PLUGIN_ROOT}/scripts/devflow.py" *) PowerShell(uv --no-cache run --offline --no-project --no-config --no-python-downloads "${CLAUDE_PLUGIN_ROOT}/scripts/devflow.py" *)
 ---

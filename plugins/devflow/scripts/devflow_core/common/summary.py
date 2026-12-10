@@ -12,8 +12,8 @@ about what the provider ran.
 ``source``::
 
     {"flow", "run_id", "status", "pending_question", "created_at", "finished_at",
-     "review_count", "review_limit",
-     "reviewers": [{"id", "requested_model", "requested_effort", "timeout_seconds"}],
+     "review_count", "review_rounds", "rounds_end": {"reason", "review_count", "version"} | None,
+     "reviewers": [{"id", "when", "requested_model", "requested_effort", "timeout_seconds"}],
      "current_version": {"id", "label"}, "latest_version_reviewed", "approving_current": [ids],
      "reviews": [{"number", "reviewer_id", "status", "cli_version", "cli_version_source",
                   "started_at", "finished_at",
@@ -25,13 +25,8 @@ about what the provider ran.
      "human_decisions": [{"at", "review_number", "question_kind", "questions", "answer",
                           "decision", "interpretation", "event_ids"}],
      "human_acceptance": {"event_ids", "answer", "version", "accepted_at", "record"} | None,
-     "automatic_decisions": [{"at", "review_number", "decision", "setting",
-                              "review_limit_before", "review_limit_after", "recommendation", "record",
-                              ["recommended", "extra_reviews"]}],
      "chained_from": {"plan_run_id", "plan_path", "plan_hash"} | None,
-     "existing_changes": [entry] | None, "uninspected_binary_changes": [entry] | None,
-     "auto_acceptance": {"record", "source", "version", "accepted_at", "version_reviewed",
-                         "recommendation", ["recommended", "extra_reviews"]} | None}
+     "existing_changes": [entry] | None, "uninspected_binary_changes": [entry] | None}
 
 A review's ``status`` is ``succeeded``, ``failed`` or ``in_progress``; a missing
 disposition (``action``/``reason``) is None, shown as undecided. ``cli_version`` comes
@@ -39,15 +34,9 @@ from the attempt's process record named by ``cli_version_source``, which is not 
 hashed run record. ``tool_call_count`` is None when the reviewer did not run to the
 end. A human decision's ``review_number`` is the number of reviews when the question
 was asked and ``question_kind`` the kind the question was recorded with (None when
-an older record has neither). ``automatic_decisions`` are the review limit decisions
-the run's ``review_limit_auto`` setting applied following the host's recommendation
-(never human answers), each with the host's recommendation text it recorded, shown
-as a quote under its line so that the human reads it even when the host did not
-show it before the decision; ``auto_acceptance`` is the verified accept among them.
-An accept by the run's ``review_limit_auto_final`` setting (once another round would
-pass review_limit_auto_extra_reviews) also holds ``recommended`` (the host's
-recommendation, continue or accept) and ``extra_reviews``; the others never do.
-``chained_from`` names the flow Plan run an Implement run was chained from, and
+an older record has neither). ``review_rounds`` is the run's current number of rounds
+and ``rounds_end`` how and where the rounds ended (the reviews after it are the end
+stage). ``chained_from`` names the flow Plan run an Implement run was chained from, and
 ``existing_changes`` lists, as code spans, the uncommitted changes in the snapshot scope
 when an Implement run started, and ``uninspected_binary_changes`` the paths, as code spans,
 of the current checkpoint's binary changes with no recorded human inspection (all three
@@ -57,7 +46,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from .review import REVIEW_BUDGET, code_span, serious_findings_text, serious_reviewers
+from .review import REVIEW_BUDGET, code_span
 from .storage import json_bytes
 
 SCHEMA_VERSION = 1
@@ -66,13 +55,26 @@ TOO_LARGE = ("The review summary is larger than the 64 MiB record limit; "
              "read the review records listed in reviews")
 SEVERITIES = ("critical", "high", "medium", "low")
 STATUS_TEXT = {
-    "completed": "completed — every reviewer approved the same version",
-    "accepted": "accepted — accepted by the human at the review limit, not approved by every reviewer",
-    "auto_accepted": "auto_accepted — accepted at the review limit by the run's review_limit_auto setting "
-                     "following the host's recommendation, not approved by every reviewer",
     "exhausted": "exhausted — ended without approval from every reviewer",
     "cancelled": "cancelled",
 }
+#: How the rounds ended, by ``rounds_end.reason``.
+ROUNDS_END_TEXT = {
+    "approved": "every every-round reviewer approved the same version",
+    "no_critical_high": "a round had no critical or high finding",
+    "accepted": "the human accepted the version when the rounds were used up",
+    "auto_accepted": "the run's on_review_limit setting (accept) accepted the version when the rounds were used up",
+}
+#: The ending status, by how the rounds ended.
+ENDED_TEXT = {
+    "approved": "completed — every every-round reviewer approved the same version",
+    "no_critical_high": "completed — a round had no critical or high finding",
+    "accepted": "accepted — accepted by the human when the rounds were used up, not approved by every reviewer",
+    "auto_accepted": "auto_accepted — accepted by the run's on_review_limit setting (accept) when the rounds were "
+                     "used up, not approved by every reviewer",
+}
+UNREVIEWED_TEXT = ("The current version was not reviewed: changes made after the review rounds ended "
+                   "(fixes of the last round or of the end stage) had no later review.")
 
 
 def _seconds(start: object, end: object) -> int | None:
@@ -111,10 +113,12 @@ def _reviewer_totals(reviewer: dict, own: list[dict]) -> dict:
 
 
 def build(source: dict, now: str) -> dict:
-    """The summary data: the source's reviews with times, limits and counts, the
-    approval state, the remaining findings, the trend, each reviewer's totals and
-    the time totals."""
+    """The summary data: the source's reviews with times, limits, counts and stage
+    (round or end), the rounds, the approval state, the remaining findings, the trend,
+    each reviewer's totals and the time totals."""
     limits = {item["id"]: item for item in source["reviewers"]}
+    ended = source["rounds_end"]
+    rounds = [item["id"] for item in source["reviewers"] if item["when"] == "every_round"]
     reviews = []
     for entry in source["reviews"]:
         reviewer = limits.get(entry["reviewer_id"], {})
@@ -126,7 +130,8 @@ def build(source: dict, now: str) -> dict:
                         "requested_effort": reviewer.get("requested_effort"),
                         "timeout_seconds": reviewer.get("timeout_seconds"),
                         "duration_seconds": _seconds(entry["started_at"], entry["finished_at"]),
-                        "finding_counts": counts})
+                        "finding_counts": counts,
+                        "stage": "end" if ended and entry["number"] > ended["review_count"] else "round"})
     approving = set(source["approving_current"])
     approval_reviewers, totals = [], []
     remaining, count = [], 0
@@ -144,14 +149,21 @@ def build(source: dict, now: str) -> dict:
             remaining.append({"reviewer_id": reviewer["id"], "review_number": latest["number"],
                               "finding_ids": identifiers})
             count += len(identifiers)
-    serious, never = serious_reviewers(source["reviewers"], reviews)
+    in_rounds = ended["review_count"] if ended else source["review_count"]
     durations = [entry["duration_seconds"] for entry in reviews]
     return {
         "schema_version": SCHEMA_VERSION, "flow": source["flow"], "run_id": source["run_id"],
         "status": source["status"], "pending_question": source["pending_question"],
         "chained_from": source.get("chained_from"), "existing_changes": source.get("existing_changes"),
         "uninspected_binary_changes": source.get("uninspected_binary_changes"),
-        "review_count": source["review_count"], "review_limit": source["review_limit"],
+        "review_count": source["review_count"],
+        "rounds": {"configured": source["review_rounds"], "used": -(-in_rounds // len(rounds)) if rounds else 0,
+                   "every_round": rounds,
+                   "end_stage": [item["id"] for item in source["reviewers"] if item["when"] == "end"],
+                   "end": ended,
+                   # Whether changes made after the rounds ended went without a later review.
+                   "unreviewed_changes": bool(ended) and ended["version"] != source["current_version"]["id"]
+                                         and not source["latest_version_reviewed"]},
         "reviews": reviews,
         "finding_trend": [{"number": entry["number"], "reviewer_id": entry["reviewer_id"], "status": entry["status"],
                            "counts": entry["finding_counts"]} for entry in reviews],
@@ -161,13 +173,10 @@ def build(source: dict, now: str) -> dict:
             "all_reviewers_approved": bool(source["reviewers"]) and all(
                 reviewer["id"] in approving for reviewer in source["reviewers"]),
             "reviewers": approval_reviewers,
-            "human_acceptance": source["human_acceptance"],
-            "auto_acceptance": source.get("auto_acceptance")},
+            "human_acceptance": source["human_acceptance"]},
         "remaining_findings": {"count": count, "items": remaining},
-        "serious_findings": {"reviewers": serious, "never_succeeded": never},
         "reviewer_totals": totals,
         "human_decisions": source["human_decisions"],
-        "automatic_decisions": source["automatic_decisions"],
         "time": {"run_elapsed_seconds": _seconds(source["created_at"], source["finished_at"] or now),
                  "review_seconds_total": sum(value for value in durations if value is not None),
                  "reviews_without_time": sum(1 for value in durations if value is None)},
@@ -188,15 +197,39 @@ def _count(number: int, noun: str) -> str:
 
 
 def _status(summary: dict) -> str:
-    status = summary["status"]
+    status, ended = summary["status"], summary["rounds"]["end"]
     if status == "awaiting_human" and summary["pending_question"] == REVIEW_BUDGET:
         return "awaiting_human (review limit question)"
-    auto = summary["approval"].get("auto_acceptance")
-    if status == "auto_accepted" and auto and "recommended" in auto:
-        return ("auto_accepted — accepted at the review limit by the run's review_limit_auto_final setting because "
-                f"another round would exceed review_limit_auto_extra_reviews {auto['extra_reviews']}, not approved "
-                "by every reviewer")
+    if status in ("completed", "accepted", "auto_accepted") and ended:
+        if ended["reason"] == "approved" and ended["version"] != summary["approval"]["current_version"]["id"]:
+            return ("completed — every every-round reviewer approved the version the rounds ended with; "
+                    "it changed after that")
+        return ENDED_TEXT[ended["reason"]]
     return STATUS_TEXT.get(status, status)
+
+
+def rounds_lines(summary: dict) -> list[str]:
+    """The rounds in Markdown list lines: used and configured, how they ended, the end
+    stage, and whether changes after their end went unreviewed (also used by the Plan
+    approval record)."""
+    rounds, reviews = summary["rounds"], summary["reviews"]
+    lines = [f"- Rounds: {rounds['used']} of {rounds['configured']} used ({_count(summary['review_count'], 'review')}; "
+             f"every round: {', '.join(rounds['every_round'])}; end stage: {', '.join(rounds['end_stage']) or 'none'})"]
+    ended = rounds["end"]
+    if ended:
+        label = next((entry["version"]["label"] for entry in reviews if entry["version"]["id"] == ended["version"]),
+                     summary["approval"]["current_version"]["label"]
+                     if summary["approval"]["current_version"]["id"] == ended["version"] else "unknown")
+        lines.append(f"- Rounds ended after review {ended['review_count']}: {ROUNDS_END_TEXT[ended['reason']]} "
+                     f"(version {label})")
+        stage = [entry for entry in reviews if entry["stage"] == "end"]
+        lines.append("- End stage: " + (", ".join(
+            f"review {entry['number']} {_known(entry['reviewer_id'])} "
+            f"{entry['verdict'] if entry['status'] == 'succeeded' else entry['status']}" for entry in stage)
+            or ("not run yet" if rounds["end_stage"] else "none")))
+        if rounds["unreviewed_changes"]:
+            lines.append(f"- Unreviewed changes: {UNREVIEWED_TEXT}")
+    return lines
 
 
 def _findings(entry: dict) -> str:
@@ -234,23 +267,13 @@ def render(summary: dict) -> str:
         lines.append(f"- Binary changes not inspected: {len(binary)} at the current checkpoint (contents not in the "
                      f"review packet or diff; no human inspection recorded): {', '.join(binary)}")
     missing = time["reviews_without_time"]
-    lines.append(f"- Reviews: {summary['review_count']} of limit {summary['review_limit']}; "
-                 f"time: run {_duration(time['run_elapsed_seconds'])}, reviews {_duration(time['review_seconds_total'])}"
+    lines += rounds_lines(summary)
+    lines.append(f"- Time: run {_duration(time['run_elapsed_seconds'])}, reviews {_duration(time['review_seconds_total'])}"
                  + (f" ({_count(missing, 'review')} without recorded time)" if missing else ""))
     approvals = ", ".join(f"{item['id']} {'yes' if item['approves_current'] else 'no'}"
                           for item in approval["reviewers"]) or "none"
     lines.append(f"- Current version: {approval['current_version']['label']}, "
                  f"{'reviewed' if approval['latest_version_reviewed'] else 'not reviewed'}; approvals: {approvals}")
-    auto = approval.get("auto_acceptance")
-    if auto:
-        basis = "the review_limit_auto setting following the host's recommendation"
-        if "recommended" in auto:
-            serious = serious_findings_text(summary["serious_findings"]["reviewers"], reviews)
-            basis = (f"the review_limit_auto_final setting because another round would exceed "
-                     f"review_limit_auto_extra_reviews {auto['extra_reviews']}; the host recommended "
-                     f"{auto['recommended']}; critical/high in the latest succeeded reviews: {serious}")
-        lines.append(f"- Auto-accepted by {basis} (record: {auto['record']}; accepted version "
-                     f"{'reviewed' if auto['version_reviewed'] else 'not reviewed'})")
 
     lines.append("")
     if reviews:
@@ -258,7 +281,8 @@ def render(summary: dict) -> str:
                   "|---|---|---|---|---|---|---|"]
         for entry in reviews:
             result = entry["verdict"] if entry["status"] == "succeeded" else entry["status"]
-            lines.append(f"| {entry['number']} | {_known(entry['reviewer_id'])} | {entry['version']['label']} | "
+            stage = " (end stage)" if entry["stage"] == "end" else ""
+            lines.append(f"| {entry['number']}{stage} | {_known(entry['reviewer_id'])} | {entry['version']['label']} | "
                          f"{_known(result)} | {_findings(entry)} | {_known(entry['tool_call_count'])} | "
                          f"{_duration(entry['duration_seconds'])} of {_duration(entry['timeout_seconds'])} |")
     else:
@@ -295,11 +319,6 @@ def render(summary: dict) -> str:
                              f"{finding['location']}: {finding['recommendation']}")
     else:
         lines.append("- Remaining findings: none")
-    serious = summary["serious_findings"]
-    lines.append("- Latest succeeded review with critical/high: "
-                 + (", ".join(f"{item['reviewer_id']} (review {item['review_number']})"
-                              for item in serious["reviewers"]) or "none")
-                 + "; never succeeded: " + (", ".join(serious["never_succeeded"]) or "none"))
 
     if summary["human_decisions"]:
         lines.append("- Human decisions:")
@@ -312,17 +331,4 @@ def render(summary: dict) -> str:
             lines.append(f"  - {after}, {kind}: {choice} ({_known(decision['at'])})")
     else:
         lines.append("- Human decisions: none")
-    if summary["automatic_decisions"]:
-        lines.append("- Automatic decisions (review_limit_auto, not human answers):")
-        for decision in summary["automatic_decisions"]:
-            limits = (f" (limit {decision['review_limit_before']} → {decision['review_limit_after']})"
-                      if decision["decision"] == "continue" else "")
-            if "recommended" in decision:
-                limits = (f" with review_limit_auto_final accept (another round would exceed "
-                          f"review_limit_auto_extra_reviews {decision['extra_reviews']}; the host recommended "
-                          f"{decision['recommended']})")
-            lines.append(f"  - After {_count(decision['review_number'], 'review')}, {REVIEW_BUDGET}: "
-                         f"{decision['decision']} by setting {decision['setting']}{limits} ({_known(decision['at'])})")
-            lines.append("    Host's recommendation:")
-            lines += [f"    > {line}".rstrip() for line in decision["recommendation"].strip().splitlines()]
     return "\n".join(lines) + "\n"

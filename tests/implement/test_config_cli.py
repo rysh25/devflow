@@ -43,7 +43,8 @@ class ConfigCliTests(unittest.TestCase):
 
     def test_defaults_have_requested_order_models_efforts_and_ceiling(self):
         config = validate_config(self.config)
-        self.assertEqual(config["max_reviews"], 6)
+        self.assertEqual((config["review_rounds"], config["rounds_end_when"], config["on_review_limit"]),
+                         (3, "approved", "ask"))
         self.assertEqual([(r["kind"], r["model"], r["effort"]) for r in config["reviewers"]], [
             ("codex", "gpt-6.2-sol", "high"),
             ("opencode", "opencode-go/deepseek-v4.1-flash", "high")])
@@ -55,27 +56,28 @@ class ConfigCliTests(unittest.TestCase):
         self.assertNotEqual(config, self.config)
 
     def test_unknown_fields_and_boolean_schema_rejected(self):
-        for field, value in (("schema_version", True), ("max_reviews", True), ("max_reviews", 0), ("max_reviews", 100), ("unexpected", 1)):
+        for field, value in (("schema_version", True), ("review_rounds", True), ("review_rounds", 0), ("review_rounds", 50),
+                             ("rounds_end_when", "always"), ("on_review_limit", "stop"), ("unexpected", 1)):
             config = {**self.config, field: value}
             with self.subTest(field=field, value=value):
                 with self.assertRaises(DevFlowError):
                     validate_config(config)
 
-    def test_one_or_more_reviewers_of_any_kinds_up_to_max_reviews(self):
+    def test_one_or_more_reviewers_of_any_kinds_within_the_ceiling(self):
         config = copy.deepcopy(self.config)
         config["reviewers"][1]["kind"] = "codex"
         self.assertEqual([r["kind"] for r in validate_config(config)["reviewers"]], ["codex", "codex"])
         config["reviewers"] = config["reviewers"][:1]
-        config["max_reviews"] = 1
+        config["review_rounds"] = 1
         self.assertEqual([r["id"] for r in validate_config(config)["reviewers"]], ["codex"])
         config["reviewers"] = []
-        with self.assertRaisesRegex(DevFlowError, "one reviewer up to max_reviews"):
+        with self.assertRaisesRegex(DevFlowError, "one reviewer up to 99"):
             validate_config(config)
-        # A third reviewer is allowed, up to max_reviews.
+        # A third reviewer is allowed while every review fits the ceiling.
         three = copy.deepcopy(self.config)
         three["reviewers"].append(dict(three["reviewers"][0], id="codex-second"))
         self.assertEqual([r["id"] for r in validate_config(three)["reviewers"]], ["codex", "opencode", "codex-second"])
-        three["max_reviews"] = 2
+        three["review_rounds"] = 34
         with self.assertRaises(DevFlowError):
             validate_config(three)
         duplicate = copy.deepcopy(self.config)
@@ -144,20 +146,20 @@ class ConfigCliTests(unittest.TestCase):
         reviewers = copy.deepcopy(self.config["reviewers"])
         reviewers[0]["model"] = "example-codex-model"
         atomic_write_json(self.project / "devflow.config.json", {
-            "schema_version": 1, "reviewers": reviewers, "max_reviews": 4,
+            "schema_version": 1, "reviewers": reviewers, "review_rounds": 4,
             "plan": {"grill_skill": "some-independent-interview", "publish": {"enabled": False}},
             "implement": {"snapshot": {"mode": "files"}, "max_check_attempts": 2},
         })
         result = self.load_config()
         self.assertEqual(result["reviewers"], reviewers)
-        self.assertEqual(result["max_reviews"], 4)
+        self.assertEqual(result["review_rounds"], 4)
         self.assertEqual(result["max_check_attempts"], 2)
         self.assertNotIn("grill_skill", result)
         self.assertNotIn("publish", result)
 
     def test_legacy_configuration_is_not_automatically_imported(self):
         atomic_write_json(self.project / ("build" + "flow.config.json"), {
-            "snapshot": {"mode": "files"}, "max_reviews": 1,
+            "snapshot": {"mode": "files"}, "review_rounds": 1,
         })
         self.assertEqual(self.load_config(), self.config)
 
@@ -196,7 +198,7 @@ class ConfigCliTests(unittest.TestCase):
                 self.assertIn(error, diagnostic["message"])
 
     def test_workflow_review_budget_stays_bounded_when_inherited(self):
-        atomic_write_json(self.project / "devflow.config.json", {"schema_version": 1, "max_reviews": 100})
+        atomic_write_json(self.project / "devflow.config.json", {"schema_version": 1, "review_rounds": 50})
         with self.assertRaises(DevFlowError):
             self.load_config()
 

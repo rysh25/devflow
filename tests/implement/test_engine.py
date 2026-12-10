@@ -862,7 +862,7 @@ class EngineFlowTests(EngineFixture):
                 self.assertEqual(resumed["review_count"], number)
                 self.assertEqual(resumed["status"], "ready_review")
         self.assertEqual([call.args[0].config["kind"] for call in self.reviewer.call_args_list], ["codex", "opencode"] * 3)
-        self.assertEqual((result["remaining_reviews"], result["next_reviewer"]), (0, None))
+        self.assertIsNone(result["next_reviewer"])
         self.assertEqual(self.review()["status"], "awaiting_human")
         self.assertEqual(self.reviewer.call_count, 6)
         stopped = self.at_limit("stop")
@@ -988,7 +988,7 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(self.resume()["status"], "ready_review")
 
     def test_process_cleanup_failure_pauses_even_at_the_limit(self):
-        self.config["max_reviews"] = 2
+        self.config["review_rounds"] = 1
         self.write_config()
         self.start()
         self.ready()
@@ -1007,10 +1007,10 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(asked["status"], "awaiting_human")
         self.assertEqual(self.reviewer.call_count, 2)
 
-    def single_reviewer(self, max_reviews=4):
+    def single_reviewer(self, rounds=4):
         self.config["reviewers"] = [{"id": "codex", "kind": "codex", "command": ["fixture", "--go"],
                                      "model": "fixture-model", "effort": "high", "timeout_seconds": 30}]
-        self.config["max_reviews"] = max_reviews
+        self.config["review_rounds"] = rounds
         self.write_config()
 
     def test_the_single_configured_reviewer_passing_after_a_failure_completes(self):
@@ -1042,7 +1042,7 @@ class EngineFlowTests(EngineFixture):
         self.assertIn("failed in reviews 2 and 3 in a row", failed["last_error"])
 
     def test_the_single_configured_reviewers_second_failure_at_the_limit_asks(self):
-        self.single_reviewer(max_reviews=2)
+        self.single_reviewer(rounds=2)
         self.start()
         self.ready()
         self.reviewer.side_effect = DevFlowError("codex down")
@@ -1093,8 +1093,8 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(failed["status"], "paused_error")
         self.assertIn("kept pipes", failed["last_error"])
 
-    def test_a_cleanup_failure_checking_the_workspace_at_the_limit_stays_ready(self):
-        self.config["max_reviews"] = 2
+    def test_a_cleanup_failure_checking_the_workspace_pauses_also_with_accept(self):
+        self.config.update(review_rounds=1, on_review_limit="accept")
         self.write_config()
         self.start()
         self.ready()
@@ -1103,9 +1103,8 @@ class EngineFlowTests(EngineFixture):
         self.reviewer.side_effect = self.respond
         with self.patch_current_after_dispatch():
             failed = self.review()
-        # A changed-workspace pause honors the limit: ready for the budget question.
-        self.assertEqual(failed["status"], "ready_review")
-        self.assertEqual(self.review()["status"], "awaiting_human")
+        # A child may still run: nothing is decided at the limit before a human checks.
+        self.assertEqual((failed["status"], failed["rounds_end"]), ("paused_error", None))
 
     def patch_current_after_dispatch(self, error=None):
         """_current works at dispatch (before the reviewer) and raises the given error
@@ -1123,7 +1122,7 @@ class EngineFlowTests(EngineFixture):
 
         return patch.object(self.engine, "_current", side_effect=flaky)
 
-    def test_a_raw_oserror_checking_the_workspace_pauses_below_the_limit(self):
+    def test_a_raw_oserror_checking_the_workspace_pauses(self):
         self.start()
         self.ready()
         with self.patch_current_after_dispatch(NotADirectoryError("lost a directory")):
@@ -1134,22 +1133,6 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(failed["attempts"][0]["status"], "failed")
         self.assertIn("lost a directory", failed["attempts"][0]["error"])
         self.assertIn("lost a directory", failed["last_error"])
-
-    def test_a_raw_oserror_checking_the_workspace_at_the_limit_stays_ready(self):
-        self.config["max_reviews"] = 2
-        self.write_config()
-        self.start()
-        self.ready()
-        self.reviewer.side_effect = DevFlowError("codex down")
-        self.assertEqual(self.review()["status"], "ready_review")
-        self.reviewer.side_effect = self.respond
-        with self.patch_current_after_dispatch(OSError("snapshot unreadable")):
-            failed = self.review()
-        # The same pause rule as a changed workspace: at the limit, ready for the
-        # budget question.
-        self.assertEqual(failed["status"], "ready_review")
-        self.assertEqual(failed["attempts"][1]["status"], "failed")
-        self.assertEqual(self.review()["status"], "awaiting_human")
 
     def test_reviewer_failure_and_workspace_oserror_record_both_messages(self):
         self.start()
@@ -1272,9 +1255,8 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(self.reviewer.call_count, 6)
         result = self.at_limit("stop")
         self.assertEqual(result["status"], "exhausted")
-        self.assertEqual(result["report"]["review_limit"], 6)
+        self.assertEqual((result["report"]["review_rounds"], result["report"]["rounds_end"]), (3, None))
         self.assertEqual(result["review_count"], 6)
-        self.assertEqual(result["remaining_reviews"], 0)
         self.assertEqual(result["validation"]["status"], "passed")
         self.assertTrue(result["report"]["unreviewed_final_changes"])
         self.assertFalse(result["report"]["all_reviewers_approved"])
@@ -1317,20 +1299,20 @@ class EngineFlowTests(EngineFixture):
         # The resume command is never the answer.
         self.resume()
         self.assertEqual(self.engine.status(self.run_id)["human_events"], [])
-        evidence = self.answer("Continue with two more reviews.")
+        evidence = self.answer("Continue with one more round.")
         with self.assertRaisesRegex(DevFlowError, "continue/stop/accept"):
             self.engine.resolve(self.run_id, self.session, evidence, "cancel", "Cancel is not this question's answer.")
-        continued = self.engine.resolve(self.run_id, self.session, evidence, "continue", "The user chose two more reviews.")
-        self.assertEqual((continued["status"], continued["review_limit"], continued["remaining_reviews"],
-                          continued["next_reviewer"]), ("ready_review", 8, 2, "codex"))
+        continued = self.engine.resolve(self.run_id, self.session, evidence, "continue", "The user chose one more round.")
+        self.assertEqual((continued["status"], continued["review_rounds"], continued["next_reviewer"]),
+                         ("ready_review", 4, "codex"))
         self.assertEqual(continued["approvals"], {"opencode": snapshot})
-        self.assertEqual(continued["config"]["max_reviews"], 6)
+        self.assertEqual(continued["config"]["review_rounds"], 3)
         self.assertEqual(read_json(self.run / continued["resolutions"][-1])["decision"], "continue")
         final = self.review()  # the seventh review: codex approves the same snapshot
         self.assertEqual(self.reviewers[-1]["id"], "codex")
         self.assertEqual(self.reviewer.call_count, 7)
         self.assertEqual((final["status"], final["review_count"]), ("completed", 7))
-        self.assertEqual(final["report"]["review_limit"], 8)
+        self.assertEqual((final["report"]["review_rounds"], final["report"]["rounds_end"]["reason"]), (4, "approved"))
 
     def test_stop_answers_only_the_limit_question(self):
         self.start()
@@ -1341,8 +1323,8 @@ class EngineFlowTests(EngineFixture):
         self.assertEqual(self.engine.resolve(self.run_id, self.session, evidence, "continue", "Use 1.")["status"],
                          "implementing")
 
-    def test_a_code_change_during_the_last_review_is_checked_before_the_question(self):
-        self.config["max_reviews"] = 2
+    def test_a_code_change_during_the_last_review_pauses_also_with_accept(self):
+        self.config.update(review_rounds=1, on_review_limit="accept")
         self.write_config()
         self.start()
         self.ready()
@@ -1354,21 +1336,19 @@ class EngineFlowTests(EngineFixture):
 
         self.reviewer.side_effect = edit_during_review
         failed = self.review()
-        self.assertEqual((failed["status"], failed["review_count"]), ("ready_review", 2))
+        # Nothing is accepted until the human resumes and the new version is checked.
+        self.assertEqual((failed["status"], failed["review_count"], failed["rounds_end"]), ("paused_error", 2, None))
         self.assertIn("changed since checkpoint", failed["last_error"])
-        self.reviewer.side_effect = self.respond
+        self.assertEqual(self.resume()["status"], "ready_review")
         with self.assertRaisesRegex(DevFlowError, "changed since checkpoint"):
             self.review()
-        self.assertIsNone(self.state()["escalation"])
-        self.assertEqual(self.reviewer.call_count, 2)
         self.assertEqual(self.checkpoint()["approvals"], {})
         self.assertEqual(self.engine.check(self.run_id, self.session)["status"], "ready_review")
-        asked = self.review()
-        self.assertEqual(asked["status"], "awaiting_human")
-        self.assertIn("2 of 2 reviews used. Reviewers approving the current version: none.", asked["escalation"]["questions"][0])
+        self.assertEqual(self.review()["status"], "auto_accepted")
+        self.assertEqual(self.reviewer.call_count, 2)
 
     def test_manual_validation_at_the_limit_leads_to_the_question(self):
-        self.config.update(checks=[], max_reviews=2)
+        self.config.update(checks=[], review_rounds=1)
         self.write_config()
         self.start()
         self.response_kind = "changes_required"
@@ -1398,6 +1378,62 @@ class EngineFlowTests(EngineFixture):
         result = self.reflect("reject")
         self.assertEqual(result["status"], "implementing")
         self.assertEqual(result["approvals"], {})
+
+
+class RoundsTests(EngineFixture):
+    """One combination of the rounds in Implement: on_review_limit accept, then an end stage."""
+
+    def test_accept_by_the_setting_runs_the_end_stage_and_ends_after_its_fix_is_checked(self):
+        reviewers = WORKFLOWS["implement"].load_config(())["reviewers"]
+        self.config.update(review_rounds=1, on_review_limit="accept",
+                           reviewers=reviewers + [{**reviewers[0], "id": f"final-{n}", "when": "end"} for n in (1, 2)])
+        self.write_config()
+        self.start()
+        self.ready(1)
+        self.response_kind = "changes_required"
+        for value in (2, 3):
+            self.assertEqual(self.review()["status"], "needs_revision")
+            self.reflect()
+            self.assertEqual(self.ready(value)["status"], "ready_review")
+        # The rounds are used up with a finding left: the request ends the rounds without a
+        # question and starts no reviewer; the end stage starts with the next request.
+        limit = self.review()
+        self.assertEqual((limit["status"], limit["rounds_end"]["reason"], limit["escalation"], limit["next_reviewer"]),
+                         ("ready_review", "auto_accepted", None, "final-1"))
+        self.assertEqual(self.reviewer.call_count, 2)
+        self.assertEqual(self.review()["status"], "needs_revision")
+        self.reflect()
+        # The fix of the end stage's finding is checked before the next end-stage reviewer sees it.
+        self.source.write_text("VALUE = 4\n", encoding="utf-8")
+        self.assertEqual(self.checkpoint()["status"], "ready_check")
+        with self.assertRaises(DevFlowError):
+            self.review()
+        self.assertEqual(self.engine.check(self.run_id, self.session)["status"], "ready_review")
+        # final-2 reviews the checked fix once; its own fix is checked, and no review follows.
+        self.assertEqual(self.review()["status"], "needs_revision")
+        attempts = self.state()["attempts"]
+        self.assertEqual([attempt["reviewer_id"] for attempt in attempts], ["codex", "opencode", "final-1", "final-2"])
+        self.assertNotEqual(attempts[2]["snapshot_id"], attempts[3]["snapshot_id"])
+        self.reflect()
+        self.assertEqual(self.ready(6)["status"], "ready_review")
+        # The run ends with the next request, once the workspace still holds the checked checkpoint.
+        self.source.write_text("VALUE = 7\n", encoding="utf-8")
+        with self.assertRaisesRegex(DevFlowError, "changed since checkpoint"):
+            self.review()
+        self.assertEqual(self.state()["status"], "ready_review")
+        self.source.write_text("VALUE = 6\n", encoding="utf-8")
+        ended = self.review()
+        self.assertEqual((ended["status"], ended["review_count"]), ("auto_accepted", 4))
+        self.assertEqual(self.reviewer.call_count, 4)
+        self.assertFinalReportSaved(ended)
+        report = ended["report"]
+        self.assertEqual((report["rounds_end"]["reason"], report["final_snapshot_reviewed"]), ("auto_accepted", False))
+        # The report and its summary count the same reviewers, end stage included.
+        self.assertEqual((report["all_reviewers_approved"],
+                          report["review_summary"]["approval"]["all_reviewers_approved"]), (False, False))
+        self.assertIn(summary_module.UNREVIEWED_TEXT, report["warning"])
+        self.assertIn("- End stage: review 3 final-1 changes_required, review 4 final-2 changes_required\n",
+                      ended["review_summary_markdown"])
 
 
 class HumanEvidenceTests(EngineFixture):
@@ -1909,7 +1945,8 @@ class RecoveryAndIntegrityTests(EngineFixture):
         self.assertEqual(resumed["status"], "completed")
         self.assertEqual(resumed["review_count"], 2)
         self.assertFinalReportSaved(resumed)
-        self.assertNotEqual(resumed["report_path"], completed["report_path"])
+        # The report is made once, when the run ends; a later resume keeps it.
+        self.assertEqual(resumed["report_path"], completed["report_path"])
         self.assertEqual(original_path.read_bytes(), original_bytes)
         self.assertEqual(self.reviewer.call_count, 2)
 
@@ -1960,22 +1997,23 @@ class RecoveryAndIntegrityTests(EngineFixture):
         self.plan.write_bytes(original)
         self.assertEqual(self.checkpoint()["status"], "ready_check")
 
-    def test_a_review_limit_edit_outside_whole_rounds_is_corrupt(self):
+    def test_a_review_rounds_edit_outside_its_bounds_is_corrupt(self):
         self.start()
-        for limit in (7, 5, 100, "8"):
-            with self.subTest(limit=limit):
+        # Below the configured rounds, past the 99-review ceiling, or not a number.
+        for rounds in (2, 50, "4", True):
+            with self.subTest(rounds=rounds):
                 stored = self.state()
-                stored["review_limit"] = limit
+                stored["review_rounds"] = rounds
                 atomic_write_json(self.run / "state.json", stored)
                 with self.assertRaisesRegex(DevFlowError, "never reset"):
                     self.engine.status(self.run_id)
-                stored["review_limit"] = 6
+                stored["review_rounds"] = 3
                 atomic_write_json(self.run / "state.json", stored)
 
     def test_state_configuration_drift_cannot_expand_budget(self):
         self.start()
         stored = self.state()
-        stored["config"]["max_reviews"] = 100
+        stored["config"]["review_rounds"] = 50
         atomic_write_json(self.run / "state.json", stored)
         with self.assertRaises(DevFlowError):
             self.checkpoint()
@@ -2209,10 +2247,11 @@ class RecoveryAndIntegrityTests(EngineFixture):
             self.review()
         self.assertEqual((self.state()["status"], len(self.state()["attempts"])), ("reviewing", 6))
         recovered = self.engine.recover(self.run_id, confirmed=True)
-        self.assertEqual(recovered["status"], "ready_review")
+        self.assertEqual(recovered["status"], "paused_error")
         self.assertIsNone(recovered["inflight"])
         self.assertEqual(recovered["review_count"], 6)
         self.assertEqual(recovered["attempts"][-1]["status"], "failed")
+        self.assertEqual(self.resume()["status"], "ready_review")
         self.assertEqual(self.review()["status"], "awaiting_human")
         stopped = self.at_limit("stop")
         self.assertFalse(stopped["report"]["all_reviewers_approved"])
@@ -2617,7 +2656,7 @@ class SummaryAndAcceptanceTests(EngineFixture):
     """0.7.0: the review summary, accepting at the review limit, and the terminal report."""
 
     def at_the_limit(self):
-        self.config["max_reviews"] = 2
+        self.config["review_rounds"] = 1
         self.write_config()
         self.start()
         self.ready()
@@ -2652,7 +2691,8 @@ class SummaryAndAcceptanceTests(EngineFixture):
         self.assertIn("- Status: awaiting_human (review limit question)", asked["review_summary_markdown"])
         self.assertEqual(asked["review_summary"]["approval"]["current_version"]["label"], "checkpoint 2")
         accepted = self.accept()
-        self.assertEqual((accepted["status"], accepted["review_limit"]), ("accepted", 2))
+        self.assertEqual((accepted["status"], accepted["review_rounds"], accepted["rounds_end"]["reason"]),
+                         ("accepted", 1, "accepted"))
         self.assertFinalReportSaved(accepted)
         report = accepted["report"]
         candidate = accepted["candidate"]["snapshot_id"]

@@ -7,8 +7,7 @@ from pathlib import Path
 from ..common import summary
 from ..common.errors import DevFlowError, UsageError
 from ..common.environment import bash_timeout_ms
-from ..common.review import (after_failed_review, code_span, check_limit_auto_names, check_review_budget,
-                             check_review_config, review_budget)
+from ..common.review import code_span, check_review_budget, check_review_config, review_budget
 from ..common.runs import TERMINAL
 from ..common.sessions import prefilled_question_events
 from ..common.settings import SettingsDocument
@@ -46,7 +45,7 @@ class ImplementWorkflow(Workflow):
     statuses = frozenset({"implementing", "needs_revision", "ready_check", "checking", "ready_review",
                           "reviewing", "awaiting_human", "paused_error"}) | TERMINAL
     inflight_statuses = frozenset({"checking", "reviewing"})
-    state_fields = frozenset({"config", "plan_source", "source_digest", "attempts", "review_limit", "approvals",
+    state_fields = frozenset({"config", "plan_source", "source_digest", "attempts", "review_rounds", "rounds_end", "approvals",
                               "revision", "checkpoint_count", "check_attempts", "check_dispatch_count", "check_history",
                               "escalations", "resolutions", "reflections", "candidate", "validation",
                               "binary_attestation", "last_error", "baseline_id", "report_path", "resume_status",
@@ -116,7 +115,8 @@ class ImplementWorkflow(Workflow):
             raise DevFlowError("Input plan changed during startup; no run was created. Confirm the plan and invoke implement again")
         fields = {
             "status": "implementing", "plan_source": str(plan.resolve()), "source_digest": digest(data),
-            "config": config, "attempts": [], "review_limit": config["max_reviews"], "approvals": {},
+            "config": config, "attempts": [], "review_rounds": config["review_rounds"], "rounds_end": None,
+            "approvals": {},
             "revision": 0, "checkpoint_count": 0,
             "check_attempts": 0, "check_dispatch_count": 0, "check_history": [], "escalations": [],
             "resolutions": [], "reflections": [], "candidate": None, "validation": None,
@@ -171,17 +171,6 @@ class ImplementWorkflow(Workflow):
         if not isinstance(state["attempts"], list):
             raise DevFlowError("Incompatible/corrupt run state; never reset the review count")
         check_review_budget(state, len(state["attempts"]))
-        check_limit_auto_names(state, self.escalation_id_pattern)
-
-    #: Implement question IDs are ``E{index:03}`` (``engine._escalate``), four digits from the 1000th.
-    escalation_id_pattern = "E[0-9]{3,}"
-
-    def limit_auto_question(self, state: dict, escalation_id: str) -> str:
-        """``E004`` is ``escalations/004.json``, which the run must list."""
-        path = f"escalations/{int(escalation_id[1:]):03}.json"
-        if path not in state["escalations"]:
-            raise DevFlowError(f"No recorded question {escalation_id}")
-        return path
 
     def on_recover(self, store, state: dict) -> None:
         if state["status"] == "checking":
@@ -198,52 +187,44 @@ class ImplementWorkflow(Workflow):
                                    / f"{attempt['number']:02}")
             attempt.update(status="failed", error="Human-confirmed interrupted dispatch; outcome unknown",
                            finished_at=now(), tokens=tokens)
-            state.update(status=after_failed_review(len(state["attempts"]), state, "ready_review"),
-                         resume_status="ready_review")
+            state.update(status="paused_error", resume_status="ready_review")
         state.update(last_error="Recovered interrupted operation after human process confirmation")
 
     def on_transfer(self, state: dict) -> None:
         if state["status"] == "paused_error":
-            # At the review limit, the next review request asks the human.
             state["status"] = state.get("resume_status") or "implementing"
             state["resume_status"] = None
 
     def before_save(self, store, state: dict) -> None:
-        if state["status"] in TERMINAL:
-            # An auto_accepted run keeps the report finalized with its acceptance:
-            # later saves (an explicit resume) reuse it and never recapture the workspace.
-            if state["status"] == "auto_accepted" and state["report_path"]:
-                return
-            from .engine import _auto_acceptance_entry, terminal_report
-            relative = f"reports/final-{state['state_revision'] + 1:06}.json"
-            # Ending a run must not depend on every event file being readable;
-            # a damaged one is reported instead of blocking cancel or recover.
-            try:
-                observed = prefilled_question_events(store.events(state))
-                observed_error = None
-            except (DevFlowError, OSError, ValueError) as exc:
-                observed, observed_error = None, str(exc)
-            verified = None
-            if state["status"] == "auto_accepted":
-                # The acceptance and its report share the snapshot _accept_current
-                # verified in limit-auto; a second capture could disagree about
-                # the target. The full entry check — the decision record, the
-                # frozen config record, candidate and reviewed facts — runs before
-                # the terminal state commits: a verification failure propagates
-                # and leaves the prior state in effect.
-                evidence = _auto_acceptance_entry(state, store)
-                verified = {"snapshot_id": evidence["version"], "reviewed": evidence["version_reviewed"]}
-            report = terminal_report(store, state, observed, observed_error, verified)
+        # A run's report is made once, when it ends; later saves (an explicit resume) keep it.
+        # ``_verified`` is what the ending request checked; it is never saved.
+        verified = state.pop("_verified", None)
+        if state["status"] in TERMINAL and not state["report_path"]:
+            self.write_report(store, state, verified)
+
+    def write_report(self, store, state: dict, verified: dict | None = None) -> None:
+        """Stage the terminal report. With ``verified`` (the snapshot the engine has just
+        verified, and whether a review saw it) the workspace is not captured again."""
+        from .engine import terminal_report
+        relative = f"reports/final-{state['state_revision'] + 1:06}.json"
+        # Ending a run must not depend on every event file being readable;
+        # a damaged one is reported instead of blocking cancel or recover.
+        try:
+            observed = prefilled_question_events(store.events(state))
+            observed_error = None
+        except (DevFlowError, OSError, ValueError) as exc:
+            observed, observed_error = None, str(exc)
+        report = terminal_report(store, state, observed, observed_error, verified)
+        data = json_bytes(report)
+        try:
+            check_json_size(relative, data)
+        except DevFlowError:
+            # The run's end is saved; the summary is never cut, and status still
+            # shows it, rebuilt from the records.
+            report.update(review_summary=None, review_summary_error=summary.TOO_LARGE)
             data = json_bytes(report)
-            try:
-                check_json_size(relative, data)
-            except DevFlowError:
-                # The run's end and its acceptance are saved; the summary is never cut,
-                # and status still shows it, rebuilt from the records.
-                report.update(review_summary=None, review_summary_error=summary.TOO_LARGE)
-                data = json_bytes(report)
-            store.stage(state, relative, data)
-            state["report_path"] = relative
+        store.stage(state, relative, data)
+        state["report_path"] = relative
 
     def review_summary_source(self, store, state: dict) -> dict:
         from .engine import summary_source

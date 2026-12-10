@@ -6,8 +6,7 @@ import re
 
 from ..common.errors import DevFlowError, UsageError
 from ..common.hosts import host_profile
-from ..common.review import (after_failed_review, check_limit_auto_names, check_review_budget,
-                             check_review_config, review_budget)
+from ..common.review import check_review_budget, check_review_config, review_budget
 from ..common.runs import TERMINAL, RunStore
 from ..common.settings import SettingsDocument
 from ..common.storage import json_bytes, now
@@ -37,7 +36,7 @@ class PlanWorkflow(Workflow):
     statuses = frozenset({"interview", "planning", "ready", "reviewing", "awaiting_revision",
                           "awaiting_human", "paused_error"}) | TERMINAL
     inflight_statuses = frozenset({"reviewing"})
-    state_fields = frozenset({"config", "review_count", "review_limit", "plan_version", "plan_hash", "current_plan",
+    state_fields = frozenset({"config", "review_count", "review_rounds", "rounds_end", "plan_version", "plan_hash", "current_plan",
                               "passes", "transcript_marker", "resolved_escalations", "last_error", "last_review",
                               "final_plan_reviewed", "publication"})
     guidance = ("Planning does not change the project: write runner input files only to the run's draft "
@@ -68,7 +67,7 @@ class PlanWorkflow(Workflow):
         from ..common.focus import resolve
         focus = resolve(project, config)
         fields = {
-            "status": "interview", "review_count": 0, "review_limit": config["max_reviews"],
+            "status": "interview", "review_count": 0, "review_rounds": config["review_rounds"], "rounds_end": None,
             "plan_version": None, "plan_hash": None,
             "current_plan": None, "passes": [], "config": config,
             "transcript_marker": interview_marker(host, payload),
@@ -87,13 +86,6 @@ class PlanWorkflow(Workflow):
     def check_state(self, state: dict) -> None:
         check_review_config(state["config"])
         check_review_budget(state, state["review_count"])
-        check_limit_auto_names(state, self.escalation_id_pattern)
-
-    #: Plan question IDs are ``uuid4().hex`` (``engine._escalate``).
-    escalation_id_pattern = "[0-9a-f]{32}"
-
-    def limit_auto_question(self, state: dict, escalation_id: str) -> str:
-        return f"escalations/{escalation_id}.json"
 
     def can_transfer(self, state: dict, session: str) -> str | None:
         unsealed = "interview.json" not in state["artifacts"]
@@ -104,13 +96,13 @@ class PlanWorkflow(Workflow):
 
     def on_transfer(self, state: dict) -> None:
         if state["status"] == "paused_error":
-            # At the review limit, the next review request asks the human.
+            # The next review request runs the next reviewer, asks the human or ends the run.
             state["status"] = "ready"
 
     def on_recover(self, store, state: dict) -> None:
         from ..common.reviewers import review_tokens
         number = state["review_count"]
-        state["status"] = after_failed_review(number, state, "ready")
+        state["status"] = "paused_error"
         inflight = state["inflight"]
         reviewer = next(r for r in state["config"]["reviewers"] if r["id"] == inflight["reviewer_id"])
         state["last_error"] = {"review_number": number, "provider": inflight["reviewer_id"],

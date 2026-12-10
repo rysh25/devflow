@@ -1,25 +1,23 @@
-"""Shared budget, approval and verdict mechanics; domain policy remains in each flow."""
-import json
+"""Shared review rounds, approval and verdict mechanics; domain policy remains in each flow."""
 import re
 from typing import Callable, Collection
 
 from .errors import DevFlowError, ProcessCleanupError, ReviewerError, shown_name
 from .hosts import host_profile
 from .runs import TERMINAL
-from .storage import now
 
-# The ceiling of both the configured max_reviews (the initial limit) and one
-# run's total: review records use two-digit numbers (reviews/NN).
+# The ceiling of one run's total reviews (review_rounds times the every-round
+# reviewers, plus the end-stage reviewers): review records use two-digit numbers (reviews/NN).
 TOTAL_REVIEW_CEILING = 99
-# The kind of the human question opened at the review limit (escalation detail).
+# The kind of the human question opened when the rounds are used up (escalation detail).
 REVIEW_BUDGET = "review_budget"
-REVIEW_LIMIT_REASON = "The review limit is reached without approval from every reviewer"
-REVIEW_LIMIT_QUESTION = ("Review limit reached: {used} of {limit} reviews used. "
-                         "Reviewers approving the current version: {approved}. "
-                         "Choose one: (1) continue with {grant} more reviews (new limit {new_limit}; "
-                         "next reviewers in order: {order}); (2) stop and end the run as exhausted; "
-                         "(3) accept the current version ({version}) and end the run as accepted "
-                         "(accepted by the human, not approved by every reviewer).")
+REVIEW_LIMIT_REASON = "The review rounds are used up without the rounds ending"
+REVIEW_LIMIT_QUESTION = ("Review rounds used up: all {rounds} rounds ({reviews} reviews). "
+                         "Every-round reviewers approving the current version: {approved}. "
+                         "Choose one: (1) continue with one more round (next reviewers in order: {order}); "
+                         "(2) stop and end the run as exhausted (no end-stage review); "
+                         "(3) accept the current version ({version}), run the end stage ({end}) and end the run as "
+                         "accepted (accepted by the human, not approved by every reviewer).")
 #: The answers to the review limit question, in the order it lists them.
 LIMIT_DECISIONS = ("continue", "stop", "accept")
 #: ``last_error`` gains this prefix when one reviewer fails twice in a row.
@@ -29,165 +27,87 @@ REPEATED_FAILURE_REASON = ("Reviewer {reviewer} failed in reviews {previous} and
 # Field names in a rejected response come from the model: show a bounded,
 # escaped, deterministic selection.
 SHOWN_FIELD_NAMES = 8
+#: The values of the review round settings and of a reviewer's ``when``.
+ROUNDS_END_WHEN = ("approved", "no_critical_high")
+ON_REVIEW_LIMIT = ("ask", "accept")
+WHEN = ("every_round", "end")
+#: The run's ending status for each way the rounds ended.
+END_STATUS = {"approved": "completed", "no_critical_high": "completed", "accepted": "accepted",
+              "auto_accepted": "auto_accepted"}
 
 
-def validate_limit(value: int) -> int:
-    if type(value) is not int or not 1 <= value <= TOTAL_REVIEW_CEILING:
-        raise DevFlowError(f"max_reviews must be an integer from 1 to {TOTAL_REVIEW_CEILING}")
-    return value
+def every_round(reviewers: list) -> list:
+    """The reviewers of each round, in configured order."""
+    return [reviewer for reviewer in reviewers if reviewer.get("when", "every_round") == "every_round"]
 
 
-#: How the run handles the review limit question: ``ask`` (every time the human),
-#: ``continue`` (the host's recommendation to continue is applied by ``limit-auto``)
-#: or ``continue_accept`` (also its recommendation to accept). Frozen at start.
-LIMIT_AUTO_KEY = "review_limit_auto"
-LIMIT_AUTO_MODES = ("ask", "continue", "continue_accept")
-#: How many reviews automatic continuation may add beyond the frozen max_reviews.
-LIMIT_AUTO_EXTRA_KEY = "review_limit_auto_extra_reviews"
-#: What ``limit-auto`` does once another round would pass review_limit_auto_extra_reviews:
-#: ``ask`` (the human answers) or ``accept`` (with ``continue_accept``, a recommendation to
-#: continue or accept ends the run as auto_accepted, critical/high findings or not).
-#: A run frozen before 0.14.0 has no value, which means ``ask``.
-LIMIT_AUTO_FINAL_KEY = "review_limit_auto_final"
-LIMIT_AUTO_FINAL_MODES = ("ask", "accept")
-#: The immutable records of automatic decisions: ``limit-auto/<question id>-<decision>.json``.
-LIMIT_AUTO_DIR = "limit-auto/"
-LIMIT_AUTO_SOURCE = "review_limit_auto"
-LIMIT_AUTO_DECISIONS = ("continue", "accept")
+def end_stage(reviewers: list) -> list:
+    """The reviewers who review once each after the rounds end, in configured order."""
+    return [reviewer for reviewer in reviewers if reviewer.get("when") == "end"]
 
 
-def check_limit_auto(config: dict, *, combination: bool = True) -> None:
-    """The review limit settings are present (review_limit_auto_final may be
-    missing) with their exact JSON types, and, with ``combination``, a final
-    ``accept`` is not combined with ``continue``.
-
-    Python's ``True == 1`` makes a written ``true`` equal to a frozen 1 (and
-    ``6.0`` to 6), so this runs on both sides of every frozen-configuration
-    comparison (this and ``common.engine``'s). No upper bound: a value past the
-    99-review ceiling works as the ceiling. The combination is an effective
-    value's property, so a settings layer is checked without it.
-    """
-    mode = config.get(LIMIT_AUTO_KEY)
-    if type(mode) is not str or mode not in LIMIT_AUTO_MODES:
-        raise DevFlowError('review_limit_auto must be "ask", "continue" or "continue_accept"')
-    extra = config.get(LIMIT_AUTO_EXTRA_KEY)
-    if type(extra) is not int or extra < 1:
-        raise DevFlowError("review_limit_auto_extra_reviews must be an integer of at least 1")
-    final = config.get(LIMIT_AUTO_FINAL_KEY, "ask")
-    if type(final) is not str or final not in LIMIT_AUTO_FINAL_MODES:
-        raise DevFlowError('review_limit_auto_final must be "ask" or "accept"')
-    if combination and final == "accept" and mode == "continue":
-        raise DevFlowError('review_limit_auto_final "accept" needs review_limit_auto "continue_accept": with '
-                           '"continue" the host\'s recommendation to accept is asked to the human, so accepting '
-                           "after the extra reviews would invert it")
+def check_rounds(config: dict) -> None:
+    """The review round settings of an effective configuration (AD5)."""
+    rounds = config.get("review_rounds")
+    if type(rounds) is not int or rounds < 1:
+        raise DevFlowError("review_rounds must be an integer of at least 1")
+    if config.get("rounds_end_when") not in ROUNDS_END_WHEN or type(config.get("rounds_end_when")) is not str:
+        raise DevFlowError('rounds_end_when must be "approved" or "no_critical_high"')
+    if config.get("on_review_limit") not in ON_REVIEW_LIMIT or type(config.get("on_review_limit")) is not str:
+        raise DevFlowError('on_review_limit must be "ask" or "accept"')
 
 
-def limit_auto_final(config: dict) -> str:
-    """The frozen review_limit_auto_final (``ask`` for a run frozen without it)."""
-    return config.get(LIMIT_AUTO_FINAL_KEY, "ask")
+def check_total(reviewers: list, rounds: int) -> None:
+    """At least one every-round reviewer, and every review the settings allow fits the ceiling."""
+    count = len(every_round(reviewers))
+    if not count:
+        raise DevFlowError('Configure at least one reviewer whose when is "every_round"')
+    if rounds * count + len(end_stage(reviewers)) > TOTAL_REVIEW_CEILING:
+        raise DevFlowError(f"review_rounds times the every-round reviewers, plus the end-stage reviewers, "
+                           f"must be at most {TOTAL_REVIEW_CEILING}")
 
 
-#: ``status``'s ``next_step`` while the review limit question waits and the run's frozen
-#: review_limit_auto may answer it (not ``ask``); the human question itself is unchanged.
-LIMIT_AUTO_NEXT_STEP = (
-    'This run\'s review_limit_auto is "{mode}" and review_limit_auto_final is "{final}" ({final_source}). '
-    "The review limit steps 0-4 of references/{flow}-workflow.md decide this question before anything is asked. "
-    "As step 1 says, show review_summary_markdown and your recommendation (when review_summary_error is set "
-    "instead, say so and give no recommendation). Call `{flow} limit-auto` only when all of these hold: you have "
-    "a recommendation; this setting applies it; and neither that recommendation nor the decision limit-auto will "
-    "actually apply (with review_limit_auto_final accept, a continue may end the run accepted once the automatic "
-    "extra reviews are used up) goes against a human decision recorded in this run (step 2). Otherwise (no "
-    "recommendation, a stop recommendation, a recommendation this setting does not apply, or a conflict with a "
-    "human decision) ask the review limit question as step 4 says; when limit-auto refuses or its result is "
-    "unknown, follow step 3.")
-#: Where ``LIMIT_AUTO_NEXT_STEP`` says the two settings are, with and without a frozen final setting.
-LIMIT_AUTO_SOURCES = ("both are fields of config in status, not top-level fields",
-                      "review_limit_auto is a field of config in status, not a top-level field; this run's config "
-                      "has no review_limit_auto_final, which reads as ask")
+def schedule(state: dict, used: int) -> tuple[str, dict | None]:
+    """What comes after ``used`` reviews — the one place that orders reviews:
+    ``("review", reviewer)``, ``("limit", None)`` (the rounds are used up) or
+    ``("done", None)`` (the rounds and the end stage are over)."""
+    reviewers = state["config"]["reviewers"]
+    rounds, ended = every_round(reviewers), state["rounds_end"]
+    if ended is None:
+        if used < state["review_rounds"] * len(rounds):
+            return "review", rounds[used % len(rounds)]
+        return "limit", None
+    end = end_stage(reviewers)
+    index = used - ended["review_count"]
+    return ("review", end[index]) if index < len(end) else ("done", None)
 
 
-def limit_auto_next_step(flow: str, state: dict, status: dict) -> str | None:
-    """``status``'s ``next_step`` while the review limit question waits for a run whose frozen
-    review_limit_auto is not ``ask``, or None. It is left out when the review limit steps stop
-    or ask without ``limit-auto`` anyway: an answer is recorded after the question (step 0),
-    or the human event or automatic decision records cannot be read (step 1)."""
-    escalation = state.get("escalation") or {}
-    if state["status"] != "awaiting_human" or (escalation.get("detail") or {}).get("kind") != REVIEW_BUDGET:
-        return None
-    config = state["config"]
-    if (config[LIMIT_AUTO_KEY] == "ask" or status.get("human_events")
-            or status.get("events_error") is not None or status.get("limit_auto_decisions_error") is not None):
-        return None
-    return LIMIT_AUTO_NEXT_STEP.format(mode=config[LIMIT_AUTO_KEY], final=limit_auto_final(config),
-                                       final_source=LIMIT_AUTO_SOURCES[LIMIT_AUTO_FINAL_KEY not in config],
-                                       flow=flow)
+def next_reviewer(state: dict, used: int) -> dict | None:
+    """The reviewer the next review request runs, or None (the request handles the
+    limit or the end and starts no reviewer)."""
+    return schedule(state, used)[1]
 
 
-def limit_auto_allows(config: dict, decision: str) -> bool:
-    """Whether the frozen setting lets ``limit-auto`` apply this decision."""
-    mode = config[LIMIT_AUTO_KEY]
-    if decision == "continue":
-        return mode in ("continue", "continue_accept")
-    return decision == "accept" and mode == "continue_accept"
+def end_rounds(state: dict, reason: str, used: int, version: str) -> None:
+    state["rounds_end"] = {"reason": reason, "review_count": used, "version": version}
 
 
-def auto_continue_fits(state: dict) -> bool:
-    """Whether one more round of reviewers stays within review_limit_auto_extra_reviews
-    beyond the frozen max_reviews (reviews a human added count too).
-
-    The 99-review ceiling is not checked here: the question is open only when
-    ``ask_at_limit`` found that one more round fits under it.
-    """
-    config = state["config"]
-    return (state["review_limit"] + len(config["reviewers"]) - config["max_reviews"]
-            <= config[LIMIT_AUTO_EXTRA_KEY])
-
-
-def serious_reviewers(reviewers: list, reviews: list) -> tuple[list[dict], list[str]]:
-    """The configured reviewers whose latest succeeded review holds a critical or
-    high finding, whatever its disposition (``[{"reviewer_id", "review_number"}]``,
-    in configured order), and the reviewers with no succeeded review in the run.
-
-    ``reviews`` holds the summary source's entries (``reviewer_id``, ``number``,
-    ``status``, ``findings`` with ``severity``). The one mechanical part of the
-    acceptance criterion: the summary shows it and ``limit-auto`` accept requires
-    the first list to be empty.
-    """
-    serious, never = [], []
-    for reviewer in reviewers:
-        latest = next((entry for entry in reversed(reviews)
-                       if entry["reviewer_id"] == reviewer["id"] and entry["status"] == "succeeded"), None)
-        if latest is None:
-            never.append(reviewer["id"])
-        elif any(finding["severity"] in ("critical", "high") for finding in latest["findings"]):
-            serious.append({"reviewer_id": reviewer["id"], "review_number": latest["number"]})
-    return serious, never
-
-
-def check_no_serious_reviewers(source: dict) -> None:
-    """Refuse an automatic accept while a configured reviewer's latest succeeded
-    review holds a critical or high finding (``source``: a summary source)."""
-    serious = serious_reviewers(source["reviewers"], source["reviews"])[0]
-    if serious:
-        named = "; ".join(f"{item['reviewer_id']}'s latest succeeded review (review {item['review_number']})"
-                          for item in serious)
-        raise DevFlowError(f"Cannot accept automatically: {named} has a critical or high finding. "
-                           "Ask the human the review limit question.")
-
-
-def check_auto_accept(source: dict, recommended: str, final_eligible: bool) -> str | None:
-    """The last check of an automatic accept, after the flow's own checks.
-
-    ``recommended`` is the host's ``--decision``. Returns it when the run's
-    review_limit_auto_final accepts (record 2): a recommendation to continue that
-    ``_limit_auto_request`` turned into accept, or one to accept while a latest
-    succeeded review holds a critical or high finding at the exhausted limit.
-    Otherwise ``check_no_serious_reviewers`` applies and None means record 1.
-    """
-    if recommended == "continue" or (final_eligible and serious_reviewers(source["reviewers"], source["reviews"])[0]):
-        return recommended
-    check_no_serious_reviewers(source)
-    return None
+def close_rounds(state: dict, used: int, version: str, approved: Collection[str],
+                 round_findings: Callable[[int], list | None]) -> None:
+    """After a succeeded review within the rounds: end them when every every-round
+    reviewer approves ``version``, or, with rounds_end_when no_critical_high, when this
+    review ends a round whose reviews all succeeded without a critical or high finding.
+    ``round_findings(number)`` gives a review's findings, or None when it did not succeed."""
+    if state["rounds_end"] is not None:
+        return
+    rounds = every_round(state["config"]["reviewers"])
+    if all(reviewer["id"] in approved for reviewer in rounds):
+        end_rounds(state, "approved", used, version)
+    elif state["config"]["rounds_end_when"] == "no_critical_high" and used % len(rounds) == 0:
+        reviews = [round_findings(number) for number in range(used - len(rounds) + 1, used + 1)]
+        if all(findings is not None and not any(f["severity"] in ("critical", "high") for f in findings)
+               for findings in reviews):
+            end_rounds(state, "no_critical_high", used, version)
 
 
 def code_span(text: str) -> str:
@@ -199,238 +119,36 @@ def code_span(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def serious_findings_text(serious: list[dict], reviews: list) -> str:
-    """``a (review 7: F3 high, F5 critical), b (review 8: F2 high)``, or ``none``:
-    each ``serious_reviewers`` entry with the critical and high findings of that
-    review (``reviews``: the summary source's or data's entries). A reviewer-chosen
-    ID other than letters, digits, dots and hyphens is shown whole, JSON-escaped in a
-    code span, so it stays one literal line in the approval record and the summary."""
-    def shown(identifier: str) -> str:
-        return identifier if re.fullmatch(r"[A-Za-z0-9.-]+", identifier) else code_span(json.dumps(identifier))
-
-    findings = {entry["number"]: entry["findings"] for entry in reviews}
-    return ", ".join(
-        f"{item['reviewer_id']} (review {item['review_number']}: "
-        + ", ".join(f"{shown(finding['id'])} {finding['severity']}" for finding in findings[item["review_number"]]
-                    if finding["severity"] in ("critical", "high")) + ")"
-        for item in serious) or "none"
-
-
-def final_accept_warning(auto: dict, data: dict | None) -> str:
-    """The report warning of an acceptance by review_limit_auto_final (``auto``: an
-    acceptance entry with ``recommended``; ``data``: the run's summary, None when
-    it cannot be built)."""
-    serious = ("unknown (the review summary cannot be built)" if data is None
-               else serious_findings_text(data["serious_findings"]["reviewers"], data["reviews"]))
-    return ("Accepted at the review limit by the run's review_limit_auto_final setting because another round "
-            "would exceed review_limit_auto_extra_reviews, without approval from every reviewer; the host "
-            f"recommended {auto['recommended']} (its recommendation and reasons: {auto['record']}). Critical or "
-            f"high findings in the latest succeeded reviews: {serious}. Inspect remaining findings and whether the "
-            "final revision was reviewed.")
-
-
-def limit_auto_name(escalation_id: str, decision: str) -> str:
-    return f"{LIMIT_AUTO_DIR}{escalation_id}-{decision}.json"
-
-
-def limit_auto_record(state: dict, escalation: dict, decision: str, recommendation: str,
-                      version: str, version_reviewed: bool, session: str, recommended: str | None = None) -> dict:
-    """The immutable record of one automatic decision, made before the state changes.
-
-    With ``recommended`` (the host's ``--decision`` when review_limit_auto_final
-    accepts) it is record 2: record 1's fields, ``recommended`` and the setting."""
-    config, before = state["config"], state["review_limit"]
-    record = {"schema_version": 1, "source": LIMIT_AUTO_SOURCE, "escalation_id": escalation["id"],
-              "decision": decision, LIMIT_AUTO_KEY: config[LIMIT_AUTO_KEY],
-              LIMIT_AUTO_EXTRA_KEY: config[LIMIT_AUTO_EXTRA_KEY],
-              "review_number": escalation["detail"]["review_number"], "review_limit_before": before,
-              "review_limit_after": before + len(config["reviewers"]) if decision == "continue" else before,
-              "version": version, "version_reviewed": bool(version_reviewed), "recommendation": recommendation,
-              "decided_at": now(), "host": state["owner_host"], "session": session}
-    if recommended is not None:
-        record.update({"schema_version": 2, "recommended": recommended,
-                       LIMIT_AUTO_FINAL_KEY: limit_auto_final(config)})
-    return record
-
-
-def check_limit_auto_names(state: dict, id_pattern: str) -> None:
-    """The state-only invariant of automatic decisions (records are not read).
-
-    Every ``limit-auto/`` record name holds a question ID of the flow's form
-    and a decision; an ``auto_accepted`` run has the frozen ``continue_accept``
-    and exactly one accept record, and no other status has one.
-    """
-    accepts = 0
-    for name in state["artifacts"]:
-        if not name.startswith(LIMIT_AUTO_DIR):
-            continue
-        match = re.fullmatch(re.escape(LIMIT_AUTO_DIR) + f"({id_pattern})-(continue|accept)\\.json", name)
-        if not match:
-            raise DevFlowError(f"Invalid automatic decision record name: {name}")
-        accepts += match.group(2) == "accept"
-    if state["status"] == "auto_accepted":
-        if state["config"][LIMIT_AUTO_KEY] != "continue_accept" or accepts != 1:
-            raise DevFlowError("An auto_accepted run needs review_limit_auto continue_accept "
-                               "and exactly one automatic accept record")
-    elif accepts:
-        raise DevFlowError("Only an auto_accepted run may hold an automatic accept record")
-
-
-def check_limit_auto_record(state: dict, record: object, name: str, read, workflow) -> dict:
-    """Verify one automatic decision record against the run's frozen facts.
-
-    ``read(relative)`` reads a digest-verified record (the question it closed);
-    ``workflow`` gives the flow's question record path and review count. Called
-    when the decision is made and whenever a summary, report, publication or
-    status presents it.
-    """
-    match = re.fullmatch(re.escape(LIMIT_AUTO_DIR) + r"(.+)-(continue|accept)\.json", name)
-    config = state["config"]
-    try:
-        final = isinstance(record, dict) and type(record.get("schema_version")) is int and record["schema_version"] == 2
-        if not match or not isinstance(record, dict) or set(record) != (LIMIT_AUTO_FINAL_FIELDS if final
-                                                                        else LIMIT_AUTO_FIELDS):
-            raise DevFlowError("fields")
-        escalation_id, decision = match.groups()
-        question = read(workflow.limit_auto_question(state, escalation_id))
-        detail = question.get("detail") if isinstance(question, dict) else None
-        before, after, number = (record["review_limit_before"], record["review_limit_after"],
-                                 record["review_number"])
-        if (type(record["schema_version"]) is not int or record["schema_version"] not in (1, 2)
-                or record["source"] != LIMIT_AUTO_SOURCE
-                or record["decision"] != decision or record["escalation_id"] != escalation_id
-                or question.get("id") != escalation_id or not isinstance(detail, dict)
-                or detail.get("kind") != REVIEW_BUDGET
-                or any(type(value) is not int for value in (before, after, number))
-                or number != detail.get("review_number")
-                # The question opens when the review count reaches the limit.
-                or before != number
-                or type(record[LIMIT_AUTO_KEY]) is not str or record[LIMIT_AUTO_KEY] != config[LIMIT_AUTO_KEY]
-                or type(record[LIMIT_AUTO_EXTRA_KEY]) is not int
-                or record[LIMIT_AUTO_EXTRA_KEY] != config[LIMIT_AUTO_EXTRA_KEY]
-                or type(record["version_reviewed"]) is not bool
-                or any(not isinstance(record[key], str) for key in
-                       ("version", "decided_at", "host", "session", "recommendation"))
-                or not record["recommendation"].strip()):
-            raise DevFlowError("values")
-        if decision == "continue":
-            if after != before + len(config["reviewers"]):
-                raise DevFlowError("limit")
-        elif (before != after or after != state["review_limit"]
-              or number != workflow.summary(state)["review_count"]):
-            raise DevFlowError("limit")
-        # Record 2: review_limit_auto_final accepted once another round would pass
-        # review_limit_auto_extra_reviews (the limit before is the run's limit here).
-        if final and (decision != "accept" or type(record["recommended"]) is not str
-                      or record["recommended"] not in LIMIT_AUTO_DECISIONS
-                      or record[LIMIT_AUTO_FINAL_KEY] != "accept" or limit_auto_final(config) != "accept"
-                      or config[LIMIT_AUTO_KEY] != "continue_accept"):
-            raise DevFlowError("final")
-        if final and auto_continue_fits(state):
-            raise DevFlowError("another round still fitted review_limit_auto_extra_reviews")
-    except (DevFlowError, KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise DevFlowError(f"Invalid or mismatched automatic decision record: {name}: {exc}") from exc
-    return record
-
-
-LIMIT_AUTO_FIELDS = frozenset({"schema_version", "source", "escalation_id", "decision", LIMIT_AUTO_KEY,
-                               LIMIT_AUTO_EXTRA_KEY, "review_number", "review_limit_before",
-                               "review_limit_after", "version", "version_reviewed", "recommendation",
-                               "decided_at", "host", "session"})
-LIMIT_AUTO_FINAL_FIELDS = LIMIT_AUTO_FIELDS | {"recommended", LIMIT_AUTO_FINAL_KEY}
-
-
-def limit_auto_records(state: dict, store) -> list[tuple[str, dict]]:
-    """Every automatic decision record of the run, verified, in review order.
-
-    Records are read through the run store's digest-checked reader."""
-    def read(relative: str) -> dict:
-        return store.record_json(state, relative)
-    entries = [(name, check_limit_auto_record(state, read(name), name, read, store.workflow))
-               for name in state["artifacts"] if name.startswith(LIMIT_AUTO_DIR)]
-    return sorted(entries, key=lambda item: item[1]["review_number"])
-
-
-def final_fields(record: dict) -> dict:
-    """What a view adds for record 2 (``recommended`` and ``extra_reviews``); record 1
-    adds nothing, so the views saved by 0.13.0 keep their exact shape."""
-    if record["schema_version"] != 2:
-        return {}
-    return {"recommended": record["recommended"], "extra_reviews": record[LIMIT_AUTO_EXTRA_KEY]}
-
-
-def limit_auto_decisions(entries: list[tuple[str, dict]]) -> list[dict]:
-    """The ``status`` view of the automatic decisions."""
-    return [{"escalation_id": record["escalation_id"], "review_number": record["review_number"],
-             "decision": record["decision"], "record": name, **final_fields(record)} for name, record in entries]
-
-
-def automatic_decisions(entries: list[tuple[str, dict]]) -> list[dict]:
-    """The summary source's view of the automatic decisions."""
-    return [{"at": record["decided_at"], "review_number": record["review_number"], "decision": record["decision"],
-             "setting": record[LIMIT_AUTO_KEY], "review_limit_before": record["review_limit_before"],
-             "review_limit_after": record["review_limit_after"], "recommendation": record["recommendation"],
-             "record": name, **final_fields(record)} for name, record in entries]
-
-
-def accept_entry(entries: list[tuple[str, dict]]) -> tuple[str, dict] | None:
-    """The run's automatic accept record, if any (``check_limit_auto_names`` allows one)."""
-    return next(((name, record) for name, record in entries if record["decision"] == "accept"), None)
-
-
-def next_reviewer(reviewers: list, used: int, limit: int) -> dict:
-    if type(used) is not int or type(limit) is not int or not 0 <= used < limit <= TOTAL_REVIEW_CEILING:
-        raise DevFlowError("Review limit reached; the next review request asks the human")
-    if not reviewers:
-        raise DevFlowError("No reviewers configured")
-    return reviewers[used % len(reviewers)]
-
-
 def all_approved(reviewers: list, approvals: dict, artifact_digest: str) -> bool:
     return bool(reviewers) and all(approvals.get(r["id"]) == artifact_digest for r in reviewers)
-
-
-def after_failed_review(used: int, state: dict, ready_status: str) -> str:
-    """The status after a round a human should look at — a recovered round, or a
-    round whose reviewed content changed during the review: paused while attempts
-    remain; at the limit ``ready_status``, from which the next review request
-    asks the human (``ask_at_limit``). Ordinary reviewer failures take
-    ``after_review_failure`` instead."""
-    return "paused_error" if used < state["review_limit"] else ready_status
 
 
 def after_review_failure(used: int, state: dict, ready_status: str, reviewer_id: str,
                          earlier: list[dict], review_error: BaseException | None,
                          content_changed: bool) -> tuple[str, str | None]:
-    """The status after a review round that failed or was interrupted, and the
-    reason the human should see, if one applies.
+    """The status after a review that failed or was interrupted, and the reason the
+    human should see, if one applies.
 
     ``used`` is the review's number after the attempt was reserved (the count of
-    attempts used); ``earlier`` the rounds before it, each holding ``number``,
+    attempts used); ``earlier`` the reviews before it, each holding ``number``,
     ``reviewer_id`` and ``status`` (``succeeded``, ``failed`` or, for an
-    interrupted round left dispatched, ``dispatched``); ``review_error`` the
+    interrupted review left dispatched, ``dispatched``); ``review_error`` the
     exception the reviewer execution raised (``None`` when it succeeded); and
     ``content_changed`` whether the runner's own check after the review found
     the reviewed content changed.
 
-    In order: a ``ProcessCleanupError`` from the reviewer execution pauses as
-    ``paused_error`` whatever the limit (a child may still run); a content
-    change follows ``after_failed_review`` (paused while attempts remain,
-    ``ready_status`` at the limit); at or beyond the review limit the status is
-    ``ready_status`` so the next review request asks the human the budget
-    question; otherwise, when the reviewer's own most recent earlier round
-    (found scanning ``earlier`` backwards) also failed, it pauses as
-    ``paused_error`` with ``REPEATED_FAILURE_REASON`` — a recovered round's
+    In order: a ``ProcessCleanupError`` from the reviewer execution (a child may
+    still run) and a content change pause as ``paused_error``, also at the limit; when no review remains the status is ``ready_status``
+    (the next review request asks the human or ends the run); otherwise, when the
+    reviewer's own most recent earlier review also failed, it pauses as
+    ``paused_error`` with ``REPEATED_FAILURE_REASON`` — a recovered review's
     record reads ``failed``, so it counts — and any other failure returns
-    ``ready_status`` so the next configured reviewer runs. Returns ``(status,
-    reason)``; ``reason`` is ``None`` unless the run pauses on a repeated
-    failure.
+    ``ready_status`` so the next reviewer runs (an end-stage reviewer reviews once,
+    so its failure always moves on). Returns ``(status, reason)``.
     """
-    if isinstance(review_error, ProcessCleanupError):
+    if isinstance(review_error, ProcessCleanupError) or content_changed:
         return "paused_error", None
-    if content_changed:
-        return after_failed_review(used, state, ready_status), None
-    if used >= state["review_limit"]:
+    if schedule(state, used)[0] != "review":
         return ready_status, None
     for round_ in reversed(earlier):
         if round_["reviewer_id"] == reviewer_id:
@@ -443,47 +161,40 @@ def after_review_failure(used: int, state: dict, ready_status: str, reviewer_id:
     return ready_status, None
 
 
-def ask_at_limit(state: dict, used: int, approved: Collection[str], version: str,
-                 escalate: Callable[[str, list[str]], None]) -> bool:
-    """At the review limit, ask the human whether to add one round of reviewers,
-    stop, or accept the current version.
-
-    Returns False while reviews remain. At the limit, when one more round would
-    pass the ceiling the run ends as exhausted without a question; otherwise the
-    review_budget question opens (``limit-auto`` may answer it for the run's
-    frozen review_limit_auto setting). The bare presence of an earlier reviewer
-    failure (``last_error``) is not part of the decision. ``approved`` holds the
-    reviewers approving the current version, and ``version`` names that version
-    (a plan hash or snapshot ID).
-    """
-    limit = state["review_limit"]
-    if used < limit:
-        return False
-    reviewers = state["config"]["reviewers"]
-    grant = len(reviewers)
-    if limit + grant > TOTAL_REVIEW_CEILING:
+def at_limit(state: dict, used: int, approved: Collection[str], version: str,
+             escalate: Callable[[str, list[str]], None]) -> None:
+    """When the rounds are used up; the request that handles it starts no reviewer.
+    With on_review_limit accept, end the rounds as ``auto_accepted`` (the end stage
+    follows with the next request). With ask, end the run as exhausted when one more
+    round would pass the ceiling, otherwise open the review_budget question.
+    ``approved`` holds the reviewers approving the current version, named by ``version``."""
+    config = state["config"]
+    if config["on_review_limit"] == "accept":
+        end_rounds(state, "auto_accepted", used, version)
+        return
+    rounds, end = every_round(config["reviewers"]), end_stage(config["reviewers"])
+    if (state["review_rounds"] + 1) * len(rounds) + len(end) > TOTAL_REVIEW_CEILING:
         state["status"] = "exhausted"
-        return True
-    approving = [reviewer["id"] for reviewer in reviewers if reviewer["id"] in approved]
-    order = [reviewers[(used + index) % grant]["id"] for index in range(grant)]
+        return
+    approving = [reviewer["id"] for reviewer in rounds if reviewer["id"] in approved]
     escalate(REVIEW_LIMIT_REASON, [REVIEW_LIMIT_QUESTION.format(
-        used=used, limit=limit, approved=", ".join(approving) or "none", grant=grant,
-        new_limit=limit + grant, order=", ".join(order), version=version)])
-    return True
+        rounds=state["review_rounds"], reviews=used,
+        approved=", ".join(approving) or "none", order=", ".join(r["id"] for r in rounds), version=version,
+        end=", ".join(r["id"] for r in end) or "no end stage")])
 
 
-def decide_at_limit(state: dict, decision: str, return_status: str, accepted_status: str = "accepted") -> None:
-    """Apply an answer to the review_budget question: continue adds one round of
-    reviewers and returns to ``return_status``; stop ends as exhausted; accept ends
-    as ``accepted_status`` (``auto_accepted`` for ``limit-auto``). Stop and accept
-    change neither the limit nor approvals."""
+def decide_at_limit(state: dict, decision: str, return_status: str, used: int, version: str) -> None:
+    """Apply an answer to the review_budget question: continue adds one round and
+    returns to ``return_status``; stop ends as exhausted; accept ends the rounds as
+    ``accepted`` and returns to ``return_status`` for the end stage."""
     if decision == "continue":
-        state["review_limit"] += len(state["config"]["reviewers"])
+        state["review_rounds"] += 1
         state["status"] = return_status
     elif decision == "stop":
         state["status"] = "exhausted"
     elif decision == "accept":
-        state["status"] = accepted_status
+        end_rounds(state, "accepted", used, version)
+        state["status"] = return_status
     else:
         raise DevFlowError("The review limit question takes continue, stop or accept")
 
@@ -528,29 +239,40 @@ def check_review_config(config: object) -> None:
     """The review settings a run's frozen configuration must keep (for any workflow)."""
     if not isinstance(config, dict):
         raise DevFlowError("Frozen run configuration must be an object")
-    validate_limit(config.get("max_reviews"))
-    check_limit_auto(config)
+    check_rounds(config)
     reviewers = config.get("reviewers")
     if (not isinstance(reviewers, list) or not reviewers
             or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in reviewers)):
         raise DevFlowError("Frozen run configuration has no valid reviewers")
+    check_total(reviewers, config["review_rounds"])
 
 
 def check_review_budget(state: dict, used: object) -> None:
-    """The run's review limit starts at max_reviews, grows only in whole rounds of
-    reviewers, never passes TOTAL_REVIEW_CEILING and never falls below the reviews used."""
-    limit, initial = state["review_limit"], state["config"]["max_reviews"]
-    if (type(limit) is not int or not initial <= limit <= TOTAL_REVIEW_CEILING
-            or (limit - initial) % len(state["config"]["reviewers"])
-            or type(used) is not int or not 0 <= used <= limit):
+    """The run's rounds start at review_rounds and grow one at a time within the ceiling;
+    the reviews used never pass the rounds plus the end stage; the rounds' end lies within
+    them, and an ending status matches how the rounds ended."""
+    config = state["config"]
+    rounds, ended = state["review_rounds"], state["rounds_end"]
+    count, end = len(every_round(config["reviewers"])), len(end_stage(config["reviewers"]))
+    valid = (type(rounds) is int and config["review_rounds"] <= rounds
+             and rounds * count + end <= TOTAL_REVIEW_CEILING
+             and type(used) is int and 0 <= used <= rounds * count + end)
+    if valid and ended is not None:
+        valid = (isinstance(ended, dict) and set(ended) == {"reason", "review_count", "version"}
+                 and ended["reason"] in END_STATUS and type(ended["review_count"]) is int
+                 and isinstance(ended["version"], str)
+                 and 0 <= ended["review_count"] <= rounds * count and 0 <= used - ended["review_count"] <= end)
+    if valid and state["status"] in ("completed", "accepted", "auto_accepted"):
+        valid = ended is not None and END_STATUS[ended["reason"]] == state["status"]
+    if valid and (ended or {}).get("reason") == "auto_accepted":
+        valid = config["on_review_limit"] == "accept"
+    if not valid:
         raise DevFlowError("Incompatible/corrupt run state; never reset the review count")
 
 
 def review_budget(state: dict, used: int) -> dict:
-    """Attempts used, the limit and what remains, and who reviews next (none at the
-    limit or once finished)."""
-    limit = state["review_limit"]
-    upcoming = (next_reviewer(state["config"]["reviewers"], used, limit)
-                if used < limit and state["status"] not in TERMINAL else None)
-    return {"review_count": used, "review_limit": limit, "remaining_reviews": limit - used,
+    """Reviews and rounds used, how the rounds ended, and who reviews next (none when
+    a question or the end comes first, or once finished)."""
+    upcoming = next_reviewer(state, used) if state["status"] not in TERMINAL else None
+    return {"review_count": used, "review_rounds": state["review_rounds"], "rounds_end": state["rounds_end"],
             "next_reviewer": upcoming["id"] if upcoming else None}

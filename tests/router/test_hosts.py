@@ -47,11 +47,11 @@ class HostSettingsTests(RuntimeFixture):
                 project.mkdir()
                 shared = project / "devflow.config.json"
                 local = project / "devflow.config.local.json"
-                atomic_json(shared, {"hosts": {host: {"max_reviews": 12,
+                atomic_json(shared, {"hosts": {host: {"review_rounds": 5,
                                      "implement": {"snapshot": {"mode": "files"}}}}})
-                atomic_json(local, {"hosts": {host: {"max_reviews": 21 + index,
+                atomic_json(local, {"hosts": {host: {"review_rounds": 11 + index,
                                     "plan": {"publish": {"directory": f"plans-{host}"}},
-                                    "implement": {"max_reviews": 31 + index,
+                                    "implement": {"review_rounds": 21 + index,
                                                   "max_check_attempts": 5 + index}}}})
                 child = project / "nested"
                 child.mkdir()
@@ -59,41 +59,41 @@ class HostSettingsTests(RuntimeFixture):
                 (child / f"devflow.config.{host}.local.json").write_text("ignored", encoding="utf-8")
                 (project / "feature.md").write_text("# Feature\n", encoding="utf-8")
                 global_report = self.cli_result(host, child, "doctor")
-                self.assertEqual(global_report["workflows"]["plan"]["config"]["max_reviews"], 21 + index)
-                self.assertEqual(global_report["workflows"]["implement"]["config"]["max_reviews"], 31 + index)
-                for flow, expected in (("plan", 21 + index), ("implement", 31 + index)):
-                    self.assertEqual(self.cli_result(host, child, flow, "doctor")["config"]["max_reviews"], expected)
+                self.assertEqual(global_report["workflows"]["plan"]["config"]["review_rounds"], 11 + index)
+                self.assertEqual(global_report["workflows"]["implement"]["config"]["review_rounds"], 21 + index)
+                for flow, expected in (("plan", 11 + index), ("implement", 21 + index)):
+                    self.assertEqual(self.cli_result(host, child, flow, "doctor")["config"]["review_rounds"], expected)
 
                 plan_session, impl_session = f"{host}-plan", f"{host}-implement"
-                self.submit(host, project, plan_session, "plan", "--max-reviews 51 -- request", cwd=child)
+                self.submit(host, project, plan_session, "plan", "--review-rounds 31 -- request", cwd=child)
                 plan_run = sessions.read_record(project, plan_session, WORKFLOWS, host)["run"]["run_id"]
                 plan_config = read_json(project / ".devflow" / "runs" / "plan" / plan_run / "config.json")
                 self.assertEqual(plan_config["publish"]["directory"], f"plans-{host}")
-                self.submit(host, project, impl_session, "implement", "--max-reviews 52 -- feature.md", cwd=child)
+                self.submit(host, project, impl_session, "implement", "--review-rounds 32 -- feature.md", cwd=child)
                 pending = self.cli_result(host, project, "--session", impl_session, "implement", "doctor")
-                self.assertEqual((pending["configuration_source"], pending["config"]["max_reviews"]),
-                                 ("pending_start", 52))
+                self.assertEqual((pending["configuration_source"], pending["config"]["review_rounds"]),
+                                 ("pending_start", 32))
                 started = router.runner_start(project, impl_session, "implement", "feature.md", host=host)
-                self.assertEqual((started["owner_host"], started["config"]["max_reviews"]), (host, 52))
+                self.assertEqual((started["owner_host"], started["config"]["review_rounds"]), (host, 32))
                 self.assertEqual(started["config"]["max_check_attempts"], 5 + index)
 
                 shared.write_text("broken", encoding="utf-8")
                 local.unlink()
-                for flow, session, run, expected in (("plan", plan_session, plan_run, 51),
-                                                      ("implement", impl_session, started["run_id"], 52)):
+                for flow, session, run, expected in (("plan", plan_session, plan_run, 31),
+                                                      ("implement", impl_session, started["run_id"], 32)):
                     state_path = project / ".devflow" / "runs" / flow / run / "state.json"
                     events_before = len(read_json(state_path)["event_ids"])
                     self.submit(host, project, session, "resume", run, cwd=child)
                     self.assertGreater(len(read_json(state_path)["event_ids"]), events_before)
                     report = self.cli_result(host, project, "--run", run, flow, "doctor")
-                    self.assertEqual((report["configuration_source"], report["config"]["max_reviews"]),
+                    self.assertEqual((report["configuration_source"], report["config"]["review_rounds"]),
                                      ("frozen_run", expected))
                 self.assertIn(shared.name, self.cli_result(host, project, "doctor", code=2)["message"])
 
     def test_selected_documents_are_read_once_per_start_or_global_doctor(self):
         shared = self.project / "devflow.config.json"
         local = self.project / "devflow.config.local.json"
-        state = {"hosts": {"codex": {"max_reviews": 17, "implement": {"snapshot": {"mode": "files"}}}}}
+        state = {"hosts": {"codex": {"review_rounds": 7, "implement": {"snapshot": {"mode": "files"}}}}}
 
         def read_and_replace(path_read):
             value = read_json(path_read)
@@ -119,29 +119,29 @@ class HostSettingsTests(RuntimeFixture):
                     self.submit("codex", self.project, plan_session, "plan", "request")
                     plan_run = sessions.read_record(self.project, plan_session, WORKFLOWS, "codex")["run"]["run_id"]
                     config = read_json(self.run_dir("plan", plan_run) / "config.json")
-                    self.assertEqual(config["max_reviews"], 17)
+                    self.assertEqual(config["review_rounds"], 7)
                 elif command == "doctor":
                     report = self.cli_result("codex", self.project, "doctor")
-                    self.assertTrue(all(item["config"]["max_reviews"] == 17
+                    self.assertTrue(all(item["config"]["review_rounds"] == 7
                                         for item in report["workflows"].values()))
                 else:
                     started = router.runner_start(self.project, self.session, "implement", "feature.md", host="codex")
-                    self.assertEqual(started["config"]["max_reviews"], 17)
+                    self.assertEqual(started["config"]["review_rounds"], 7)
                 for path in (shared, local):
                     self.assertEqual(sum(call.args == (path,) for call in reading.call_args_list), 1, command)
 
     def test_implement_hook_confirms_settings_before_recording_pending(self):
         path = self.project / "devflow.config.json"
-        atomic_json(path, {"hosts": {"codex": {"implement": {"max_reviews": 0}}}})
+        atomic_json(path, {"hosts": {"codex": {"implement": {"review_rounds": 0}}}})
         context = self.submit("codex", self.project, self.session, "implement", "feature.md")
         self.assertIn("did not accept", context["hookSpecificOutput"]["additionalContext"])
         self.assertIn("hosts.codex.implement", context["hookSpecificOutput"]["additionalContext"])
         record = sessions.read_record(self.project, self.session, WORKFLOWS, "codex")
         self.assertFalse((record or {}).get("pending_start"))
         # A settings change after a valid hook is caught again at the actual start.
-        atomic_json(path, {"hosts": {"codex": {"implement": {"max_reviews": 7}}}})
+        atomic_json(path, {"hosts": {"codex": {"implement": {"review_rounds": 4}}}})
         self.submit("codex", self.project, self.session, "implement", "feature.md")
-        atomic_json(path, {"hosts": {"codex": {"implement": {"max_reviews": 0}}}})
+        atomic_json(path, {"hosts": {"codex": {"implement": {"review_rounds": 0}}}})
         with self.assertRaisesRegex(DevFlowError, "hosts.codex.implement"):
             router.runner_start(self.project, self.session, "implement", "feature.md", host="codex")
 
@@ -403,27 +403,27 @@ class HostTests(RuntimeFixture):
         self.assertEqual(request['request'], '依頼  \n')
         config = read_json(folder/'config.json')
         self.assertEqual([r['kind'] for r in config['reviewers']], ['claude','codex'])
-        atomic_json(self.project/'devflow.config.local.json', {'plan':{'max_reviews':2}})
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'review_rounds':2}})
         self.assertEqual(read_json(folder/'config.json'), config)
 
-    def test_max_reviews_option_freezes_the_limit_and_one_reviewer(self):
-        self.prompt('/devflow:plan --max-reviews 2 --reviewer codex m high -- 依頼')
+    def test_review_rounds_option_freezes_the_limit_and_one_reviewer(self):
+        self.prompt('/devflow:plan --review-rounds 2 --reviewer codex m high -- 依頼')
         run = self.record()['run']['run_id']
         folder = self.run_dir('plan', run)
         config = read_json(folder/'config.json')
-        self.assertEqual((config['max_reviews'], [r['id'] for r in config['reviewers']]), (2, ['codex']))
-        self.assertEqual(read_json(folder/'state.json')['review_limit'], 2)
+        self.assertEqual((config['review_rounds'], [r['id'] for r in config['reviewers']]), (2, ['codex']))
+        self.assertEqual(read_json(folder/'state.json')['review_rounds'], 2)
         self.assertEqual(read_json(folder/'request.json')['request'], '依頼')
         # Later settings changes do not touch the frozen limit.
-        atomic_json(self.project/'devflow.config.local.json', {'plan':{'max_reviews':5}})
+        atomic_json(self.project/'devflow.config.local.json', {'plan':{'review_rounds':5}})
         self.assertEqual(read_json(folder/'config.json'), config)
 
-    def test_implement_max_reviews_option_is_frozen_at_start(self):
-        self.prompt('/devflow:implement --max-reviews 3 --reviewer claude opus high -- feature.md')
+    def test_implement_review_rounds_option_is_frozen_at_start(self):
+        self.prompt('/devflow:implement --review-rounds 3 --reviewer claude opus high -- feature.md')
         result=router.runner_start(self.project,self.session,'implement','feature.md', host="claude")
-        self.assertEqual((result['config']['max_reviews'], [r['id'] for r in result['config']['reviewers']]),
+        self.assertEqual((result['config']['review_rounds'], [r['id'] for r in result['config']['reviewers']]),
                          (3, ['claude']))
-        self.assertEqual(result['review_limit'], 3)
+        self.assertEqual(result['review_rounds'], 3)
 
     def test_interview_auto_option_freezes_the_plan_mode(self):
         atomic_json(self.project/'devflow.config.local.json', {'plan':{'interview_auto':'ask'}})
@@ -499,7 +499,7 @@ class HostTests(RuntimeFixture):
     def test_implement_settings_failure_keeps_pending_for_retry(self):
         self.prompt('/devflow:implement --reviewer claude opus high --reviewer codex m high -- feature.md')
         original=self.record()
-        atomic_json(self.project/'devflow.config.local.json', {'implement':{'max_reviews':True}})
+        atomic_json(self.project/'devflow.config.local.json', {'implement':{'review_rounds':True}})
         with self.assertRaises(DevFlowError):
             router.runner_start(self.project,self.session,'implement','feature.md', host="claude")
         self.assertEqual(self.record(),original)
@@ -514,9 +514,9 @@ class HostTests(RuntimeFixture):
         for prompt in ('/devflow:plan --reviwer claude opus high -- request',
                        '/devflow:implement --rev claude opus high -- feature.md',
                        '/devflow:implement --reviewer claude "opus" high -- feature.md',
-                       '/devflow:plan --max-reviews 0 -- request',
-                       '/devflow:implement --max-reviews 100 -- feature.md',
-                       '/devflow:implement --max-reviews 2 --max-reviews 3 -- feature.md'):
+                       '/devflow:plan --review-rounds 0 -- request',
+                       '/devflow:implement --review-rounds 100 -- feature.md',
+                       '/devflow:implement --review-rounds 2 --review-rounds 3 -- feature.md'):
             context=self.prompt(prompt)['hookSpecificOutput']['additionalContext']
             self.assertIn('did not accept',context)
             self.assertFalse((self.project/'.devflow').exists())

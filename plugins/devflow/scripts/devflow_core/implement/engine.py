@@ -4,7 +4,6 @@ from __future__ import annotations
 from itertools import chain
 from pathlib import Path, PurePosixPath
 
-import subprocess
 
 from . import checks, snapshot
 from .config import binary_changes_mode
@@ -13,10 +12,8 @@ from .workspace import branch, verify_workspace
 from ..common.errors import DevFlowError, ProcessCleanupError
 from ..common.focus import texts as focus_texts
 from ..common.process import cleanup_failure, reraise_wrapped_cause
-from ..common.review import (LIMIT_AUTO_DIR, LIMIT_AUTO_KEY, LIMIT_AUTO_SOURCE, LIMIT_DECISIONS, REVIEW_BUDGET,
-                             accept_entry, after_review_failure, all_approved, ask_at_limit, automatic_decisions,
-                             check_auto_accept, check_limit_auto, code_span, decide_at_limit, final_accept_warning, final_fields,
-                             limit_auto_records, next_reviewer)
+from ..common.review import (END_STATUS, LIMIT_DECISIONS, REVIEW_BUDGET, after_review_failure, all_approved,
+                             at_limit, close_rounds, code_span, decide_at_limit, next_reviewer, schedule)
 from ..common import summary
 from ..common.reviewers import preflight, prepare_review, recorded_cli_version, review_tokens, run_review
 from ..common.engine import RunEngine
@@ -61,9 +58,6 @@ class Engine(RunEngine):
                  session: str | None = None, *, host: str):
         from .workflow import WORKFLOW
         super().__init__(project, WORKFLOW, resources, lock_wait, session, host=host)
-
-    def _check_auto_acceptance(self, state, entries):
-        _auto_acceptance_entry(state, self.store, entries)
 
     def _verify(self, state, source=True):
         super()._verify(state)
@@ -147,6 +141,18 @@ class Engine(RunEngine):
             # Shown once by the host, like existing_changes; the review summary keeps the list.
             result["uninspected_binary_changes"] = warning
         return result
+
+    def _end_if_done(self, state, current):
+        """End the run, as the rounds ended, once the rounds and the end stage are over.
+        ``current`` is the checkpoint the workspace holds, verified and validated; the
+        terminal report describes it without capturing the workspace again."""
+        if state["status"] != "ready_review" or schedule(state, len(state["attempts"]))[0] != "done":
+            return
+        state["status"] = END_STATUS[state["rounds_end"]["reason"]]
+        reviewed = any(a["status"] == "succeeded" and a["snapshot_id"] == current["snapshot_id"]
+                       for a in state["attempts"])
+        # The save writes the terminal report from it (``before_save``).
+        state["_verified"] = {"snapshot_id": current["snapshot_id"], "reviewed": reviewed}
 
     def _accept_current(self, state):
         """The version the human accepts: the checkpoint the workspace still holds,
@@ -319,9 +325,9 @@ class Engine(RunEngine):
         self._owner(initial,session_id)
         self._require(initial,{"ready_review"})
         start_commit, record, resolutions, digests = self._review_snapshot_records(initial)
-        # At the review limit no reviewer starts; the request asks the human instead.
-        provider = (next_reviewer(initial["config"]["reviewers"],len(initial["attempts"]),initial["review_limit"])
-                    if len(initial["attempts"]) < initial["review_limit"] else None)
+        # When the rounds are used up or over, no reviewer may start: the request asks the
+        # human, ends the rounds by the run's setting, or ends the run.
+        provider = next_reviewer(initial,len(initial["attempts"]))
         # A missing or unsupported reviewer CLI must not consume an attempt. The CLI checks
         # the verified workspace, the directory the review starts it in; prepare verifies it
         # again under the lock.
@@ -330,7 +336,7 @@ class Engine(RunEngine):
         def prepare(state):
             self._owner(state,session_id)
             review_inputs = ("baseline_id", "candidate", "checkpoint_count", "attempts", "resolutions", "reflections",
-                             "validation", "config", "workspace", "review_limit")
+                             "validation", "config", "workspace", "review_rounds", "rounds_end")
             if (any(state[key] != initial[key] for key in review_inputs)
                     or any(state["artifacts"].get(path) != expected for path, expected in digests.items())):
                 raise DevFlowError("The run changed during the reviewer check; inspect status and retry "
@@ -338,47 +344,23 @@ class Engine(RunEngine):
             self._require(state,{"ready_review"})
             # The workspace is verified first, so the question names only approvals
             # of the code that is actually there.
-            try:
-                current = self._current(state)
-            except (DevFlowError, OSError) as exc:
-                cleanup = cleanup_failure(exc)
-                # With an automatic review_limit_auto and the limit reached, a cleanup
-                # failure in the workspace identity/snapshot check is a technical pause:
-                # no reviewer starts, no question opens (the host could decide it before
-                # a human checks the processes) and no attempt is consumed. A cleanup
-                # failure that wrapped an interrupt keeps it: the pause is saved first,
-                # then the interrupt propagates.
-                if (cleanup is None or state["config"][LIMIT_AUTO_KEY] == "ask"
-                        or len(state["attempts"]) < state["review_limit"]):
-                    raise
-                state.update(status="paused_error",resume_status="ready_review",
-                             last_error=writable_text(str(exc)))
-                try:
-                    reraise_wrapped_cause(cleanup)
-                except BaseException:
-                    self._save(state)
-                    raise
-                return None
-            except BaseException as exc:
-                # The interrupt a cleanup failure wrapped reaches here bare —
-                # verify_workspace re-raises it, with the failure as context.
-                # Find the failure there; the same limit pause is saved first.
-                cleanup = cleanup_failure(exc.__context__)
-                if (cleanup is None or state["config"][LIMIT_AUTO_KEY] == "ask"
-                        or len(state["attempts"]) < state["review_limit"]):
-                    raise
-                state.update(status="paused_error",resume_status="ready_review",
-                             last_error=writable_text(str(cleanup)))
-                self._save(state)
-                raise
+            current = self._current(state)
             approved = {reviewer for reviewer, snapshot_id in state["approvals"].items()
                         if snapshot_id == current["snapshot_id"]}
-            if ask_at_limit(state,len(state["attempts"]),approved,current["snapshot_id"],
-                            lambda reason, questions: self._escalate(state,REVIEW_BUDGET,questions,"ready_review",reason)):
-                return None
+            kind, reviewer = schedule(state,len(state["attempts"]))
+            if kind == "limit":
+                at_limit(state,len(state["attempts"]),approved,current["snapshot_id"],
+                         lambda reason, questions: self._escalate(state,REVIEW_BUDGET,questions,"ready_review",reason))
+                # With accept the rounds end here; the end stage starts with the next request.
+                if state["status"] != "ready_review" or schedule(state,len(state["attempts"]))[0] != "done":
+                    return None
+                kind = "done"
             if not validated_for(state, current["snapshot_id"]):
                 raise DevFlowError("Fresh successful checks or explicit human validation are required")
-            if next_reviewer(state["config"]["reviewers"],len(state["attempts"]),state["review_limit"]) != provider:
+            if kind == "done":
+                self._end_if_done(state, current)
+                return None
+            if reviewer != provider:
                 raise DevFlowError("The run changed during the reviewer check; inspect status and retry")
             number = len(state["attempts"]) + 1
             # The diff was written once, at the checkpoint.
@@ -425,13 +407,9 @@ class Engine(RunEngine):
             # the snapshot capture still counts as the content not matching.
             change_error = exc
         content_changed = change_error is not None
-        # With an automatic review_limit_auto, a cleanup failure in the workspace
-        # identification/snapshot capture after the review is a technical pause even
-        # at the limit; with ask, the existing content-changed transition applies.
-        # Either way the dispatched attempt stays consumed.
-        cleanup = cleanup_failure(review_error)
-        if cleanup is None and state["config"][LIMIT_AUTO_KEY] != "ask":
-            cleanup = cleanup_failure(change_error)
+        # The dispatched attempt stays consumed whatever the outcome. A cleanup failure,
+        # in the review or in the workspace check after it, pauses: a child may still run.
+        cleanup = cleanup_failure(review_error) or cleanup_failure(change_error)
         if review_error is None:
             error = change_error
         if error is not None:
@@ -453,6 +431,11 @@ class Engine(RunEngine):
         self._artifact(state,review_path,json_bytes(review))
         state["attempts"][-1].update(status="succeeded",verdict=review["verdict"],review_path=review_path,activity=result["activity"],
                                      finished_at=now(),tokens=tokens)
+        if review["verdict"] == "pass":
+            state["approvals"][provider["id"]] = current["snapshot_id"]
+        close_rounds(state, number, current["snapshot_id"],
+                     {reviewer for reviewer, snapshot_id in state["approvals"].items()
+                      if snapshot_id == current["snapshot_id"]}, lambda n: self._attempt_findings(state, n, review))
         critical = any(f["severity"] == "critical" for f in review["findings"])
         if review["verdict"] == "human_required" or critical:
             questions = review["questions"] or ["A critical issue was reported. Confirm the safe scope and remediation before continuing."]
@@ -460,10 +443,16 @@ class Engine(RunEngine):
         elif review["verdict"] == "changes_required":
             state.update(status="needs_revision",approvals={})
         else:
-            state["approvals"][provider["id"]] = current["snapshot_id"]
-            # At the review limit, the next review request asks the human.
-            done = all_approved(state["config"]["reviewers"],state["approvals"],current["snapshot_id"])
-            state["status"] = "completed" if done else "ready_review"
+            state["status"] = "ready_review"
+            self._end_if_done(state, current)
+
+    def _attempt_findings(self, state, number, review):
+        """Review ``number``'s findings, or None when it did not succeed (``review``: the
+        one being finished, whose record is not saved yet)."""
+        attempt = state["attempts"][number - 1]
+        if attempt["number"] == len(state["attempts"]):
+            return review["findings"]
+        return self.store.record_json(state, attempt["review_path"])["findings"] if attempt["status"] == "succeeded" else None
 
     def reflect(self,run_id,session_id,decisions_file):
         with self._lock(run_id):
@@ -535,7 +524,7 @@ class Engine(RunEngine):
             if decision == "continue" and kind in {"manual_validation", "binary_changes"}:
                 self._current(state)
             elif decision == "accept":
-                self._accept_current(state)
+                current = self._accept_current(state)
             else:
                 self._verify(state)
             value = {"escalation_id":esc["id"],"decision":decision,"interpretation":reason,"human_event":matches[0],
@@ -545,8 +534,11 @@ class Engine(RunEngine):
             state["resolutions"].append(path)
             if budget:
                 # Neither the code nor the plan changes: approvals of the current snapshot stay.
-                decide_at_limit(state,decision,esc["return_status"])
+                version = current["snapshot_id"] if decision == "accept" else None
+                decide_at_limit(state,decision,esc["return_status"],len(state["attempts"]),version)
                 state["escalation"] = None
+                if decision == "accept":
+                    self._end_if_done(state, current)
             else:
                 state.update(status="cancelled" if decision=="cancel" else esc["return_status"],escalation=None,approvals={})
             if decision == "continue" and not budget:
@@ -566,41 +558,6 @@ class Engine(RunEngine):
             self._save(state)
         return self.status(run_id)
 
-    def limit_auto(self,run_id,session_id,escalation_id,decision,recommendation_file):
-        """Apply the host's recommendation (continue or accept) to the open review limit
-        question when the run's frozen review_limit_auto setting allows it.
-
-        Never a human answer: the decision is recorded in ``limit-auto/``, not in
-        ``resolutions``. Once the automatic extra reviews are used up,
-        review_limit_auto_final ``accept`` accepts a recommendation to continue or
-        accept (``check_auto_accept``). Any refusal leaves the run and its question
-        unchanged.
-        """
-        with self._lock(run_id):
-            state = self._state(run_id)
-            self._owner(state,session_id)
-            escalation, applied, final_eligible = self._limit_auto_request(state,escalation_id,decision)
-            recommendation = checked_text(self._draft(state,recommendation_file))
-            recommended = None
-            if applied == "continue":
-                self._verify(state)
-                version = (state.get("candidate") or {}).get("snapshot_id")
-                reviewed = any(a["status"] == "succeeded" and a["snapshot_id"] == version for a in state["attempts"])
-            else:
-                # Verify before holding new immutable artifacts (as resolve does).
-                current = self._accept_current(state)
-                version = current["snapshot_id"]
-                if not any(a["status"] == "succeeded" and self.store.record(state,a["review_path"]) is not None
-                           for a in state["attempts"]):
-                    raise DevFlowError("Cannot accept automatically: no review succeeded. "
-                                       "Ask the human the review limit question.")
-                recommended = check_auto_accept(summary_source(self.store,state),decision,final_eligible)
-                reviewed = any(a["status"] == "succeeded" and a["snapshot_id"] == version for a in state["attempts"])
-            self._apply_limit_auto(state,escalation,applied,recommendation,version or "",reviewed,session_id,
-                                   recommended)
-            self._save(state)
-        return self.status(run_id)
-
     def cancel(self,run_id,session_id,reason):
         with self._lock(run_id):
             state = self._state(run_id)
@@ -617,40 +574,13 @@ class Engine(RunEngine):
         state["last_error"] = None
 
     def _status_details(self, state, result):
-        result["reviews"] = review_rounds(state)
+        result["reviews"] = review_attempts(state)
         if state["status"] in TERMINAL:
             run = self._run(state["run_id"])
             report_path = within(run / state["report_path"], run)
             if digest(report_path.read_bytes()) != state["artifacts"][state["report_path"]]:
                 raise DevFlowError("The recorded terminal report was modified")
-            report = read_json(report_path)
-            saved = [item.get("record") for item in
-                     ((report.get("review_summary") or {}).get("automatic_decisions") or [])]
-            if report.get("auto_acceptance") is not None or saved or any(
-                    name.startswith(LIMIT_AUTO_DIR) for name in state["artifacts"]):
-                # The saved report stays immutable; what it presents as the
-                # acceptance basis and the automatic decisions are re-verified
-                # against their records.
-                try:
-                    auto, auto_error = _auto_acceptance_entry(state, self.store), None
-                except (DevFlowError, OSError, ValueError, KeyError, TypeError) as exc:
-                    auto, auto_error = None, f"The automatic accept record cannot be verified: {exc}"
-                report = {**report, "auto_acceptance": auto, "auto_acceptance_error": auto_error}
-                failure = result.get("limit_auto_decisions_error") or auto_error
-                # The saved summary must present the verified decisions and acceptance
-                # basis exactly (record names, recommendations, limits). A report saved
-                # without its summary (too large, or not buildable) keeps its own error.
-                shown = report.get("review_summary")
-                if not failure and shown is not None and (
-                        shown.get("automatic_decisions") != automatic_decisions(limit_auto_records(state, self.store))
-                        or (shown.get("approval") or {}).get("auto_acceptance") != auto):
-                    failure = "The saved report's automatic decisions differ from the run's verified records"
-                if failure:
-                    # The summary embedded in the report must not keep showing
-                    # decisions or a basis that failed re-verification.
-                    report["review_summary"] = None
-                    report["review_summary_error"] = failure
-            result["report"] = report
+            result["report"] = read_json(report_path)
 
 def validated_for(state: dict, snapshot_id: str) -> bool:
     """The exact workspace snapshot has passing checks or human attestation.
@@ -727,7 +657,7 @@ def _binary_warning(number: int, paths: list[str]) -> dict:
         "Inspect them yourself if their contents matter; the review summary lists them.")}
 
 
-def review_rounds(state):
+def review_attempts(state):
     """Each review attempt: its reviewer, snapshot, outcome, its tool calls when the reviewer ran to
     the end, and its verdict when it succeeded."""
     return [{"number":a["number"],"reviewer_id":a["reviewer_id"],"snapshot_id":a["snapshot_id"],"status":a["status"],
@@ -743,34 +673,8 @@ def verify_source(state):
 
 
 ACCEPTED_WARNING = "Accepted by the human at the review limit without approval from every reviewer."
-AUTO_ACCEPTED_WARNING = ("Accepted at the review limit by the run's review_limit_auto setting following the host's "
-                         "recommendation, without approval from every reviewer.")
-
-
-def _auto_acceptance_entry(state: dict, store, entries: list[tuple[str, dict]] | None = None) -> dict | None:
-    """The summary/report entry of the committed automatic accept record, verified, or None.
-
-    The record must still name the candidate it accepted and the same
-    reviewed/unreviewed fact the attempts show, and the frozen config record
-    must equal the state's — a record that disagrees with the committed state is
-    reported through the caller, never presented as the basis of acceptance.
-    """
-    found = accept_entry(limit_auto_records(state, store) if entries is None else entries)
-    if found is None:
-        return None
-    name, record = found
-    stored = store.record_json(state, "config.json")
-    check_limit_auto(stored)
-    check_limit_auto(state["config"])
-    reviewed = any(a["status"] == "succeeded" and a["snapshot_id"] == record["version"]
-                   for a in state["attempts"])
-    if (stored != state["config"]
-            or record["version"] != (state.get("candidate") or {}).get("snapshot_id")
-            or record["version_reviewed"] != reviewed):
-        raise DevFlowError(f"Invalid or mismatched automatic accept record: {name}")
-    return {"record": name, "source": LIMIT_AUTO_SOURCE, "version": record["version"],
-            "accepted_at": record["decided_at"], "version_reviewed": record["version_reviewed"],
-            "recommendation": record["recommendation"], **final_fields(record)}
+AUTO_ACCEPTED_WARNING = ("Accepted at the review limit by the run's on_review_limit setting (accept), without approval "
+                         "from every reviewer.")
 
 
 def _checkpoint_label(path: object) -> str:
@@ -851,7 +755,6 @@ def summary_source(store, state: dict, workspace: dict | None = None) -> dict:
                 entry["fix"] = {"summary": reflection["summary"], "version_change": None, "file_changes": files}
         reviews.append(entry)
     decisions, acceptance = human_decisions(state, read)
-    automatic = limit_auto_records(state, store)
     approvals = state["approvals"]
     if state["status"] in TERMINAL:
         if workspace is None:
@@ -884,13 +787,12 @@ def summary_source(store, state: dict, workspace: dict | None = None) -> dict:
         "uninspected_binary_changes": ([code_span(entry["path"]) for entry in uninspected_binary_changes(
             read(candidate["path"]), inspected_entries(state, read))] if candidate else None),
         "created_at": state["created_at"], "finished_at": state["finished_at"],
-        "review_count": len(attempts), "review_limit": state["review_limit"],
-        "reviewers": [{"id": r["id"], "requested_model": r["model"], "requested_effort": r["effort"],
-                       "timeout_seconds": r["timeout_seconds"]} for r in state["config"]["reviewers"]],
+        "review_count": len(attempts), "review_rounds": state["review_rounds"], "rounds_end": state["rounds_end"],
+        "reviewers": [{"id": r["id"], "when": r.get("when", "every_round"), "requested_model": r["model"],
+                       "requested_effort": r["effort"], "timeout_seconds": r["timeout_seconds"]}
+                      for r in state["config"]["reviewers"]],
         "current_version": current, "latest_version_reviewed": reviewed, "approving_current": approving,
-        "reviews": reviews, "human_decisions": decisions, "human_acceptance": acceptance,
-        "automatic_decisions": automatic_decisions(automatic),
-        "auto_acceptance": _auto_acceptance_entry(state, store, automatic)}
+        "reviews": reviews, "human_decisions": decisions, "human_acceptance": acceptance}
 
 
 def terminal_report(store, state, observed=(), observed_error=None, verified=None):
@@ -898,9 +800,9 @@ def terminal_report(store, state, observed=(), observed_error=None, verified=Non
 
     ``observed`` holds the prefilled question events (None: unreadable, with
     ``observed_error``). The review summary is built from the same workspace
-    capture as ``final_snapshot_reviewed``. With ``verified`` — an automatic
-    accept's ``snapshot_id`` and ``reviewed`` — the workspace is not captured
-    again: the report describes the snapshot ``limit-auto`` verified.
+    capture as ``final_snapshot_reviewed``. With ``verified`` — the ``snapshot_id``
+    the engine verified when the rounds and the end stage were over, and
+    ``reviewed`` — the workspace is not captured again.
     """
     project = store.project
     candidate = state.get("candidate") or {}
@@ -932,20 +834,15 @@ def terminal_report(store, state, observed=(), observed_error=None, verified=Non
         acceptance, acceptance_error = human_decisions(state, read)[1], None
     except (DevFlowError, OSError, ValueError, KeyError, TypeError) as exc:
         acceptance, acceptance_error = None, f"The human decisions cannot be read: {exc}"
-    try:
-        auto, auto_error = _auto_acceptance_entry(state, store), None
-    except (DevFlowError, OSError, ValueError, KeyError, TypeError) as exc:
-        auto, auto_error = None, f"The automatic accept record cannot be verified: {exc}"
     warnings = []
     if state["status"] == "accepted":
         warnings.append(ACCEPTED_WARNING)
     elif state["status"] == "auto_accepted":
-        warnings.append(final_accept_warning(auto, review_summary) if auto and "recommended" in auto
-                        else AUTO_ACCEPTED_WARNING)
-        if not reviewed:
-            warnings.append("The accepted snapshot was never reviewed.")
+        warnings.append(AUTO_ACCEPTED_WARNING)
+    if review_summary is not None and review_summary["rounds"]["unreviewed_changes"]:
+        warnings.append(summary.UNREVIEWED_TEXT)
     return {"run_id":state["run_id"],"status":state["status"],"review_count":len(state["attempts"]),
-        "review_limit":state["review_limit"],
+        "review_rounds":state["review_rounds"],"rounds_end":state["rounds_end"],
         "snapshot_id":candidate.get("snapshot_id"),"all_reviewers_approved":bool(matches) and all_approved(state["config"]["reviewers"],state["approvals"],candidate["snapshot_id"]),
         "validation":state.get("validation"),"binary_attestation":state.get("binary_attestation"),
         "workspace_snapshot_id_at_report":actual,"workspace_matches_checkpoint_at_report":matches,
@@ -953,11 +850,10 @@ def terminal_report(store, state, observed=(), observed_error=None, verified=Non
         "workspace_capture_error":capture_error,"final_snapshot_reviewed":reviewed,
         "unreviewed_final_changes":(actual != state["baseline_id"] and not reviewed) if actual else None,
         "workspace":state["workspace"],
-        "reviews":review_rounds(state),
+        "reviews":review_attempts(state),
         "prefilled_question_events":None if observed is None else list(observed),
         "prefilled_question_events_error":observed_error,
         "human_acceptance":acceptance,"human_acceptance_error":acceptance_error,
-        "auto_acceptance":auto,"auto_acceptance_error":auto_error,
         "warning":" ".join(warnings) or None,
         "review_summary":review_summary,"review_summary_error":review_summary_error,
         "reported_at":now(),"automatic_commit_push_deploy":False,

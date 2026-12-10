@@ -93,7 +93,7 @@ class CliTests(unittest.TestCase):
             code, out, err = self.cli("plan", "doctor")
         self.assertEqual(code, 0)
         value = json.loads(out)
-        self.assertEqual(value["config"]["max_reviews"], 6)
+        self.assertEqual(value["config"]["review_rounds"], 3)
         self.assertTrue(value["checks_not_performed"])
         self.assertIn("Normally no model calls", value["note"])
         self.assertFalse(value["binaries"]["codex"]["found"])
@@ -133,10 +133,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("does not trust the reviewer directory", refused[0]["error"])
 
     def test_invalid_config_reports_json(self):
-        (self.project / "devflow.config.json").write_text('{"max_reviews":100}', encoding="utf-8")
+        (self.project / "devflow.config.json").write_text('{"review_rounds":0}', encoding="utf-8")
         code, out, err = self.cli("plan", "doctor")
         self.assertEqual(code, 2)
-        self.assertIn("from 1 to 99", self.assertJsonError(out))
+        self.assertIn("review_rounds must be an integer of at least 1", self.assertJsonError(out))
 
     def test_successful_results_carry_runner_fields(self):
         state = self.start()
@@ -184,13 +184,13 @@ class CliTests(unittest.TestCase):
 
     def test_plan_doctor_of_a_flow_run_warns_where_the_flow_will_wait_or_stop(self):
         checks = [{"id": "verify", "argv": [sys.executable, "-c", "pass"], "timeout_seconds": 10}]
-        quiet = {"review_limit_auto": "continue_accept", "implement": {"checks": checks}}
+        quiet = {"on_review_limit": "accept", "implement": {"checks": checks}}
         reports = self.flow_doctor("/devflow:flow -- request", quiet)
         self.assertEqual(reports(), [])
         self.assertEqual(reports({}), [
             "Implement has no checks configured: every checkpoint will wait for human validation.",
-            'Implement review_limit_auto is "ask": the Implement review limit waits for the human.'])
-        broken = reports({"review_limit_auto": "continue_accept", "implement": {"checks": "not a list"}})
+            'Implement on_review_limit is "ask": when the Implement review rounds are used up, the run waits for the human.'])
+        broken = reports({"on_review_limit": "accept", "implement": {"checks": "not a list"}})
         self.assertEqual(len(broken), 1)
         self.assertTrue(broken[0].startswith("Implement settings cannot be read ("), broken)
         self.assertTrue(broken[0].endswith("the chained Implement start will fail until they are fixed."))
@@ -200,15 +200,15 @@ class CliTests(unittest.TestCase):
         self.assertTrue(unsafe[0].startswith("Implement settings cannot be read ("), unsafe)
         # Plan's own warnings come from its frozen settings.
         reports = self.flow_doctor("/devflow:flow -- second request",
-                                   {"implement": {"checks": checks, "review_limit_auto": "continue_accept"},
+                                   {"implement": {"checks": checks, "on_review_limit": "accept"},
                                     "plan": {"publish": {"enabled": False}}})
         self.assertEqual(reports(), [
-            'Plan review_limit_auto is "ask": the Plan review limit waits for the human.',
+            'Plan on_review_limit is "ask": when the Plan review rounds are used up, the run waits for the human.',
             "Plan publication is disabled: the flow stops after Plan and does not start Implement."])
         # Implement binary_changes "ask" waits too; it comes after Implement's review limit and before publication.
         self.assertEqual(reports({"implement": {"checks": checks, "binary_changes": "ask"}}), [
-            'Plan review_limit_auto is "ask": the Plan review limit waits for the human.',
-            'Implement review_limit_auto is "ask": the Implement review limit waits for the human.',
+            'Plan on_review_limit is "ask": when the Plan review rounds are used up, the run waits for the human.',
+            'Implement on_review_limit is "ask": when the Implement review rounds are used up, the run waits for the human.',
             'Implement binary_changes is "ask": a checkpoint with binary changes that have no recorded human '
             "inspection waits for the human.",
             "Plan publication is disabled: the flow stops after Plan and does not start Implement."])
@@ -216,7 +216,7 @@ class CliTests(unittest.TestCase):
         self.assertIsNone(self.flow_doctor("/devflow:plan third request", {})())
         # Implement's warnings use the owner host's settings, also when another host inspects the run.
         reports = self.flow_doctor("/devflow:flow -- fourth request",
-                                   {"review_limit_auto": "continue_accept",
+                                   {"on_review_limit": "accept",
                                     "hosts": {"claude": {"implement": {"checks": checks}}}})
         self.assertEqual(reports(), [])
         out = io.StringIO()

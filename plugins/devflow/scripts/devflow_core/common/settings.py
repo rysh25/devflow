@@ -10,25 +10,33 @@ from typing import NamedTuple
 from .errors import DevFlowError
 from .focus import validate_focus
 from .hosts import HOSTS, validate_host
-from .review import TOTAL_REVIEW_CEILING
+from .review import TOTAL_REVIEW_CEILING, WHEN, check_total
 from .storage import read_json, writable, writable_text
 
 
 REVIEWER_KINDS = frozenset({"codex", "opencode", "claude", "devin"})
 #: The Plan interview modes, for plan.interview_auto and --interview-auto (a Plan setting, not shared).
 INTERVIEW_AUTO_MODES = ("ask", "recommended")
-REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds", "focus"})
-REVIEWER_REQUIRED = REVIEWER_FIELDS - {"focus"}
+REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds", "focus", "when"})
+REVIEWER_REQUIRED = REVIEWER_FIELDS - {"focus", "when"}
 CONFIG_FILES = ("devflow.config.json", "devflow.config.local.json")
-SHARED_SETTINGS = ("reviewers", "max_reviews", "review_limit_auto", "review_limit_auto_extra_reviews",
-                   "review_limit_auto_final", "focus_directory")
+SHARED_SETTINGS = ("reviewers", "review_rounds", "rounds_end_when", "on_review_limit", "focus_directory")
 #: Settings that no longer exist, with the guidance their error gives.
 REMOVED_SETTINGS = {
-    "auto_accept_at_review_limit": ("auto_accept_at_review_limit was removed in DevFlow 0.13.0; use review_limit_auto "
-                                    '("continue_accept" continues and accepts at the review limit following the '
-                                    "host's recommendation; see the README update notes)"),
+    "auto_accept_at_review_limit": ("auto_accept_at_review_limit was removed in DevFlow 0.13.0; use "
+                                    'on_review_limit ("accept" accepts when the review rounds are used up; see the '
+                                    "README update notes)"),
     "allow_dirty": ("allow_dirty was removed in DevFlow 0.14.0; Implement no longer asks about existing changes "
                     "and shows them as a warning and in the review summary instead (see the README update notes)"),
+    "max_reviews": ("max_reviews was removed in DevFlow 0.21.0; use review_rounds (the number of rounds, each "
+                    "running every reviewer once; see \"0.21.0 への更新\" in the README)"),
+    "review_limit_auto": ("review_limit_auto was removed in DevFlow 0.21.0; use on_review_limit (\"ask\" or "
+                          "\"accept\"; see \"0.21.0 への更新\" in the README)"),
+    "review_limit_auto_extra_reviews": ("review_limit_auto_extra_reviews was removed in DevFlow 0.21.0 and has no "
+                                        "replacement: only the human's \"continue\" adds a round (see \"0.21.0 への更新\" "
+                                        "in the README)"),
+    "review_limit_auto_final": ("review_limit_auto_final was removed in DevFlow 0.21.0; use on_review_limit "
+                                "(\"ask\" or \"accept\"; see \"0.21.0 への更新\" in the README)"),
 }
 HOSTS_KEY = "hosts"
 
@@ -199,7 +207,7 @@ def load_workflow_config(documents: tuple[SettingsDocument, ...], workflow, vali
 
     ``validate`` is the workflow's full validator. ``validate_stage`` applies the same
     checks while one document is being layered, except that the reviewer count is matched
-    against ``max_reviews`` only on the document's effective value, once all its diffs are
+    against ``review_rounds`` only on the document's effective value, once all its diffs are
     in — never on a mid-stage or defaults-supplemented combination. ``validate_host_layer``
     checks the launch host's own workflow layer (for example Implement's snapshot pattern
     syntax) before any later layer can replace it.
@@ -231,7 +239,7 @@ def validate_reviewer_list(reviewers: object) -> list:
     answer, never how the user runs it.
     """
     if not isinstance(reviewers, list) or not reviewers or len(reviewers) > TOTAL_REVIEW_CEILING:
-        raise DevFlowError("Configure from one reviewer up to max_reviews; every reviewer must be able to approve")
+        raise DevFlowError(f"Configure from one reviewer up to {TOTAL_REVIEW_CEILING}")
     seen = set()
     for reviewer in reviewers:
         validate_reviewer(reviewer)
@@ -241,12 +249,11 @@ def validate_reviewer_list(reviewers: object) -> list:
     return copy.deepcopy(reviewers)
 
 
-def validate_reviewers(reviewers: object, max_reviews: int) -> list:
+def validate_reviewers(reviewers: object, review_rounds: int) -> list:
     """One rule set for the shared reviewer list, used by every workflow: the array
-    itself, then its count against the configured review limit."""
+    itself, then its every-round reviewers and every review the rounds allow."""
     result = validate_reviewer_list(reviewers)
-    if len(result) > max_reviews:
-        raise DevFlowError("Configure from one reviewer up to max_reviews; every reviewer must be able to approve")
+    check_total(result, review_rounds)
     return result
 
 
@@ -281,4 +288,6 @@ def validate_reviewer(reviewer: object) -> dict:
         raise DevFlowError("timeout_seconds must be an integer between 5 and 3600")
     if "focus" in reviewer:
         validate_focus(reviewer["focus"])
+    if "when" in reviewer and (type(reviewer["when"]) is not str or reviewer["when"] not in WHEN):
+        raise DevFlowError('A reviewer\'s when must be "every_round" or "end"')
     return reviewer
