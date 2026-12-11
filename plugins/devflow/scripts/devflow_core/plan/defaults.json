@@ -6,6 +6,7 @@
   "rounds_end_when": "approved",
   "on_review_limit": "ask",
   "focus_directory": null,
+  "design_balance": null,
   "max_packet_bytes": 2097152,
   "publish": {"enabled": true, "directory": "docs/plans", "filename": "{ticket}"},
   "reviewers": [

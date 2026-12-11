@@ -10,7 +10,7 @@ from .config import binary_changes_mode
 from .review import validate_review
 from .workspace import branch, verify_workspace
 from ..common.errors import DevFlowError, ProcessCleanupError
-from ..common.focus import texts as focus_texts
+from ..common.focus import design_balance_text, texts as focus_texts
 from ..common.process import cleanup_failure, reraise_wrapped_cause
 from ..common.review import (END_STATUS, LIMIT_DECISIONS, REVIEW_BUDGET, after_review_failure, all_approved,
                              at_limit, close_rounds, code_span, decide_at_limit, next_reviewer, schedule)
@@ -370,7 +370,8 @@ class Engine(RunEngine):
             packet = self._packet(state,current,workspace,diff_path,start_commit,record,resolutions)
             prepared = prepare_review(provider, packet, self._run(run_id)/"review-processes"/f"{number:02}",
                                       self.resources/"review.schema.json", self.resources/"reviewer.md", cwd=workspace,
-                                      probe=probe, focus=focus_texts(self.store, state, provider))
+                                      probe=probe, design_balance=design_balance_text(self.store, state),
+                                      focus=focus_texts(self.store, state, provider))
             packet_relative = f"reviews/{number:02}/packet.json"
             self._artifact(state,packet_relative,packet)
             state["attempts"].append({"number":number,"reviewer_id":provider["id"],"snapshot_id":current["snapshot_id"],

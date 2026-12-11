@@ -51,6 +51,7 @@ from typing import Any, Callable
 from .counts import tally
 from .environment import PROBE_SECONDS, version_numbers, version_warnings
 from .errors import AnswerRefusedError, DevFlowError, ProcessCleanupError, ReviewerError, shown_name
+from .focus import MAX_DOCUMENT_BYTES
 from .process import run_bounded
 from .settings import validate_reviewer
 from .storage import json_bytes, read_json, writable
@@ -678,7 +679,7 @@ class OpenCode(CLI):
 
 
 def _claude_schema(path: Path, schema: str | None = None) -> str:
-    value = json_value(_read_text(path, 262144) if schema is None else schema)
+    value = json_value(_read_text(path, MAX_DOCUMENT_BYTES) if schema is None else schema)
     schema = json.dumps(value, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     if len(schema.encode("ascii")) > CLAUDE_SCHEMA_BYTES:
         raise ReviewerError("Claude JSON schema exceeds 8 KiB")
@@ -846,8 +847,6 @@ CLIS = {"codex": Codex(), "opencode": OpenCode(), "claude": Claude(), "devin": D
 
 #: What every reviewer is asked, whatever the workflow: added after its instructions.
 RULES = Path(__file__).with_name("reviewer-rules.md")
-#: The shared points of view, added after the rules and before any focus.
-DESIGN_BALANCE = Path(__file__).with_name("design-balance.md")
 
 #: The one follow-up request sent inside the same session when the answer checks refuse
 #: the answer: a template filled with the refusal's reason and the required output schema.
@@ -930,11 +929,12 @@ class PreparedReview:
 
 
 def prepare_review(config: dict, packet: bytes, work_dir: Path, schema_path: Path,
-                   instructions_path: Path, *, cwd: Path, probe: dict, focus: tuple[str, ...] = ()) -> PreparedReview:
+                   instructions_path: Path, *, cwd: Path, probe: dict, design_balance: str,
+                   focus: tuple[str, ...] = ()) -> PreparedReview:
     """Pure preparation: validate the exact input before any artifact or reservation.
 
-    ``focus`` holds the reviewer's focus documents, added after the rules and the
-    shared points of view, in order."""
+    ``design_balance`` is the run's design balance document, added after the rules;
+    ``focus`` holds the reviewer's focus documents, added after it, in order."""
     kind, prefix, model, effort, timeout = _config(config)
     if len(packet) > MAX_PACKET_BYTES:
         raise ReviewerError("Review packet exceeds byte limit; never truncate silently")
@@ -942,11 +942,11 @@ def prepare_review(config: dict, packet: bytes, work_dir: Path, schema_path: Pat
         packet_text = packet.decode("utf-8")
     except UnicodeError as exc:
         raise ReviewerError("Review packet is not UTF-8") from exc
-    schema = _read_text(schema_path, 262144)
+    schema = _read_text(schema_path, MAX_DOCUMENT_BYTES)
     started = _utc_now().replace(microsecond=0)
-    rules = fill_rules(_read_text(RULES, 262144), timeout, started)
-    instructions = (_read_text(instructions_path, 262144).rstrip("\n") + "\n\n" + rules.rstrip("\n") + "\n\n"
-                    + _read_text(DESIGN_BALANCE, 262144))
+    rules = fill_rules(_read_text(RULES, MAX_DOCUMENT_BYTES), timeout, started)
+    instructions = (_read_text(instructions_path, MAX_DOCUMENT_BYTES).rstrip("\n") + "\n\n" + rules.rstrip("\n")
+                    + "\n\n" + design_balance)
     for text in focus:
         instructions = instructions.rstrip("\n") + "\n\n" + text
     prompt = (instructions + "\n\n## Required output schema\n" + schema.rstrip("\n") +
@@ -995,7 +995,7 @@ def _answer_follow_up(prepared: PreparedReview, work_dir: Path, argv: list[str],
         if follow_dir.is_symlink() or follow_dir.exists():
             raise ReviewerError("This answer follow-up already ran; never replay a previous attempt")
         follow_dir.mkdir()
-        request = _fill(_read_text(FOLLOW_UP, 262144), "the answer follow-up request",
+        request = _fill(_read_text(FOLLOW_UP, MAX_DOCUMENT_BYTES), "the answer follow-up request",
                         reason=str(first), schema=prepared.schema.decode("utf-8"))
         _write_new(follow_dir / "review-input.md", request)
         _write_new(follow_dir / "invocation.json", json.dumps(

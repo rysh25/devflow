@@ -34,7 +34,8 @@ class ReviewSchemaTests(unittest.TestCase):
                                   "effort": "high", "timeout_seconds": 60}
                         work = root / name / kind
                         prepared = prepare_review(config, b"synthetic packet", work, path,
-                                                  workflow.resource("reviewer.md"), cwd=root, probe={})
+                                                  workflow.resource("reviewer.md"), cwd=root, probe={},
+                                                  design_balance="")
                         self.assertEqual(prepared.schema, original)
                         self.assertIn(original.decode("utf-8"), prepared.prompt.decode("utf-8"))
                         if kind == "claude":

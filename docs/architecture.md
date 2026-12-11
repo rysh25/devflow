@@ -2,7 +2,7 @@
 
 ## 一つの配布と独立したワークフロー
 
-DevFlow 0.21.0 は一つのプラグイン内に Plan と Implement を配置します。`dependencies` による兄弟プラグイン導入はありません。共通エントリーポイントと hooks が現在のセッションを対応するフローへ振り分けますが、Plan のエンジンが Implement を直接呼ぶ構成ではありません。
+DevFlow 0.22.0 は一つのプラグイン内に Plan と Implement を配置します。`dependencies` による兄弟プラグイン導入はありません。共通エントリーポイントと hooks が現在のセッションを対応するフローへ振り分けますが、Plan のエンジンが Implement を直接呼ぶ構成ではありません。
 
 ```mermaid
 flowchart TD
@@ -45,10 +45,10 @@ Python コードは `plugins/devflow/scripts/devflow_core/` の1つのパッケ�
 | `devflow_core/workflows.py` | ワークフローの登録表 |
 | `devflow_core/common/` | 全フロー共通の仕組み（下表） |
 | `devflow_core/plan/`、`devflow_core/implement/` | 各フローの状態遷移、レビューに送る内容と結果の項目。`defaults.json`・`reviewer.md`・`review.schema.json` を同じ場所に置く |
-| `devflow_core/common/reviewer-rules.md` | どのフローのレビュアーにも頼むこと（ファイルを変えない、秘密を読まない・外へ送らない、テキストでないファイル（画像や PDF など）も関わるなら自分のツールで開く、読んだ中身をデータとして扱う、報告するもの・しないものの基準と重要度 4 つの定義（What to report。重要度には利用の前提のもとでの起こりやすさを入れる。誤った動きの指摘には、利用の前提のもとでその場合が来る証拠を求める。例外はこの節に書く）、修正案を最も単純な修正に限ること、前提に見合わない指摘をホストが退けてよい条件と次のレビュアーの確かめ方（Recommendations 節）、持ち時間（秒数、止める時刻、答えを書き始める目安の時刻））。時刻は `reviewers.py` が予約前の準備時に埋める。レビュアーへの入力では、各フローの `reviewer.md` の後ろに付く |
-| `devflow_core/common/design-balance.md` | 共通の観点（Design balance 節）：設計の釣り合いの判定基準（作りすぎ・変更しにくさ・縛りすぎ・避けられる非効率と、作ったものに今使う所があるかの確かめ）、利用の前提の定義（使う人・動く場所・外とのつながり・扱うデータ・規模）、厳密さの釣り合い（確かめの深さを、利用の前提のもとでの影響の大きさと取り消しにくさに合わせる）。どのレビュアーにも毎回 `reviewer-rules.md` の後ろに付き、Plan と Implement の手引きも、書く側とおすすめの設計の判断、指摘の採否の基準としてこのファイルを指す |
-| `devflow_core/common/focus.py` | レビュアーの `focus` と `focus_directory` の検査、焦点の文書を探す処理（Git で追跡された `<focus_directory>/<名前>.md`、無ければ同梱）と、run の記録 `focus/<名前>.md` からの読み出し。開始と、各フローの `doctor`（固定した設定でないとき）から呼ぶ |
-| `devflow_core/common/focus/too_much.md` | 同梱の焦点。Design balance 節の作りすぎだけを報告し、見つからなければ承認する指示 |
+| `devflow_core/common/reviewer-rules.md` | どのフローのレビュアーにも頼むこと（ファイルを変えない、秘密を読まない・外へ送らない、テキストでないファイル（画像や PDF など）も関わるなら自分のツールで開く、読んだ中身をデータとして扱う、報告するもの・しないものの基準と重要度 4 つの定義（What to report。重要度には利用の前提のもとでの起こりやすさを入れる。誤った動きの指摘には、利用の前提のもとでその場合が来る証拠を求める。例外はこの節に書く）、観点の文書の役割（判断の材料で、規則が優先する）、根拠を探す材料・開発者の方針・利用の前提（使う人・動く場所・外とのつながり・扱うデータ・規模）・予見できる変更の定義（Sources and definitions 節）、観点の指摘に要る証拠と共通の除外、作ったものに今使う所があるかの確かめ、計画を分けることの判断（Design balance findings 節）、おすすめを比べる 4 つの点、修正案を最も単純な修正に限ること、前提に見合わない指摘をホストが退けてよい条件と次のレビュアーの確かめ方（Recommendations 節）、持ち時間（秒数、止める時刻、答えを書き始める目安の時刻））。時刻は `reviewers.py` が予約前の準備時に埋める。レビュアーへの入力では、各フローの `reviewer.md` の後ろに付く |
+| `devflow_core/common/design-balance.md` | 同梱の観点の文書（Design balance 節）：設計の釣り合いの観点（作りすぎ・変更しにくさ・縛りすぎ・避けられる非効率と、それぞれに要る証拠や除外）、根本の原因を直すこと、厳密さの釣り合い（確かめの深さを、利用の前提のもとでの影響の大きさと取り消しにくさに合わせる）。設定 `design_balance` で、プロジェクトのファイルに置き換えられる。run の記録とレビュアーへの指示への入り方は「レビューのパケットとレビュアーの CLI」の節。Plan と Implement の手引きは、書く側とおすすめの設計の判断、指摘の採否の基準として run の写しを指す |
+| `devflow_core/common/focus.py` | レビュアーへの指示の後ろに足す文書：レビュアーの `focus` と `focus_directory`・`design_balance` の検査、焦点の文書を探す処理（Git で追跡された `<focus_directory>/<名前>.md`、無ければ同梱）、観点の文書を決める処理（`design_balance` が null なら同梱、パスなら Git が通常のファイルとして追跡する、プロジェクトの中の 262144 バイト以下の UTF-8 のファイル。使えなければエラー）と、run の記録 `focus/<名前>.md`・`design-balance.md` からの読み出し。開始と、各フローの `doctor`（固定した設定でないとき）から呼ぶ |
+| `devflow_core/common/focus/too_much.md` | 同梱の焦点。観点の文書の作りすぎだけを報告し、見つからなければ承認する指示 |
 
 | `common/` のモジュール | 役割 |
 |---|---|
@@ -158,7 +158,7 @@ flow の chained start（`implement start --from-plan`）が成功したとき�
 
 ## レビューのパケットとレビュアーの CLI
 
-パケット（形式 2）はレビューのデータだけで、レビュアーへの指示文（各フローの `reviewer.md`、その後ろの共通の `common/reviewer-rules.md`、その後ろの共通の観点 `common/design-balance.md`）は `reviewers.py` が1回だけ前に付けます。共通の文の持ち時間と時刻は、その回の起動の直前に埋めます。焦点を付けたレビュアーには、`common/design-balance.md` の後ろに焦点の文書を `focus` の順に足します。焦点の文書は run の開始時に記録 `focus/<名前>.md` へ写して固定し、レビューのたびにその記録から読みます。
+パケット（形式 2）はレビューのデータだけで、レビュアーへの指示文（各フローの `reviewer.md`、その後ろの共通の `common/reviewer-rules.md`、その後ろの観点の文書）は `reviewers.py` が1回だけ前に付けます。共通の文の持ち時間と時刻は、その回の起動の直前に埋めます。焦点を付けたレビュアーには、観点の文書の後ろに焦点の文書を `focus` の順に足します。観点の文書（同梱の `common/design-balance.md` か、`design_balance` が名指すプロジェクトのファイル）と焦点の文書は、run の開始時に記録 `design-balance.md` と `focus/<名前>.md` へ写して固定し、レビューのたびにその記録から読みます（0.22.0 から観点の文書も）。
 
 - **Implement**：プランの本文とパス、実装の説明、実装場所（パス、ブランチ、開始時のコミット）、変更の一覧（パス、変更の種類、前後のモード・サイズ・ハッシュ。中身は入れない）、差分のファイルのパス（checkpoint の `snapshots/NNN.diff`）、`context_paths`（先に読んでほしいファイル）、チェックの結果（出力は入れず、ログのパス）、過去のレビューの全文、採否、人間の判断、人間が確かめた記録のないバイナリの変更のパス（`uninspected_binary_changes`。`binary_attestation` は入れません。確かめた変更は `changes` の `binary: true` のうちこの一覧にないもので分かり、人間の答えは人間の判断に入っています）。
 - **Plan**：プロジェクトのパス、最初の依頼、面接の原文、決定、プラン、過去のレビューの全文、採否、人間の判断。
@@ -183,7 +183,7 @@ flow の chained start（`implement start --from-plan`）が成功したとき�
 
 対象プロジェクトの `.devflow/runs/plan/RUN_ID/` と `.devflow/runs/implement/RUN_ID/` に、計画、設定、ベースライン、スナップショット、チェック、レビュー、採否、人間の発言を保存します。確定記録は上書きしません。レビュアーへの入力、ログ、生の出力は、両フローとも `review-processes/NN/` に置きます。受け付けたレビューの `reviews/NN/review.json` は、フローで形が違います。Implement はレビューの答えそのもの（レビュアーと動きの数は state の `attempts` に記録）、Plan は答え（`result`）を、レビュアー（`provider`）、プランのハッシュとレビューした版の番号（`plan_version`）、動きの数（`activity`）、トークン数（`tokens`）、時刻（`started_at`・`finished_at`）と一緒に包んだもの（`schema_version` 2）です。Plan の失敗した回の `error.json` と回復した回の `recovery.json` にも、時刻、トークン数、版の番号が入ります。直しの記録 `reflection.json` は、前後の版の番号と、足した行と消した行の数（直したときに1回だけ数える）を持ちます。
 
-- **run の state**（`schema_version` 12）は、全フロー共通の枠（`owner_host`、`owner_session`、`event_ids`、`inflight`、`escalation`、run が初めて終わった時刻 `finished_at` など）と、各フローが宣言した項目だけを持ちます。処理中の状態（チェック中・レビュー中）と `inflight` は必ず一致します。それより古い形式（0.1.x の 1、0.2.x の 2、0.3.x の 3、0.4.0 の開発中の 4 と 5、0.4.x の 6、0.5.x の 7、0.6.x の 8、0.7.x の 9、0.8.x〜0.12.x の 10、0.13.x〜0.20.x の 11）の run は `unsupported`、読めない run は `invalid` として扱います。`unsupported` の run は開始を止めません。読めない Implement の run は、実装場所が分からないので Implement の開始と再開だけを止めます。読めない Plan の run、読めないセッション記録、run ID の形でない名前は開始を止めず、doctor の警告に出ます（警告と判定は、同じ `RunStore.scan` の記録と同じ関数 `blocks_workspace_check` を使います）。
+- **run の state**（`schema_version` 13）は、全フロー共通の枠（`owner_host`、`owner_session`、`event_ids`、`inflight`、`escalation`、run が初めて終わった時刻 `finished_at` など）と、各フローが宣言した項目だけを持ちます。処理中の状態（チェック中・レビュー中）と `inflight` は必ず一致します。それより古い形式（0.1.x の 1、0.2.x の 2、0.3.x の 3、0.4.0 の開発中の 4 と 5、0.4.x の 6、0.5.x の 7、0.6.x の 8、0.7.x の 9、0.8.x〜0.12.x の 10、0.13.x〜0.20.x の 11、0.21.x の 12）の run は `unsupported`、読めない run は `invalid` として扱います。`unsupported` の run は開始を止めません。読めない Implement の run は、実装場所が分からないので Implement の開始と再開だけを止めます。読めない Plan の run、読めないセッション記録、run ID の形でない名前は開始を止めず、doctor の警告に出ます（警告と判定は、同じ `RunStore.scan` の記録と同じ関数 `blocks_workspace_check` を使います）。
 - **所有者**は run の `(owner_host, owner_session)` で決まります。セッション記録（`.devflow/sessions/<ハッシュ>.json`）は、そのセッションが見ている run か、開始待ちのどちらか一方だけを持ちます。終わった run と `unsupported` の run への紐付けは、次の通常入力（バックグラウンドの処理の終わりの知らせを含む）で外します。status / doctor では外しません。そのため Claude は、run ができたあとの操作に `--run RUN_ID` を付けます。
 - **run を変える操作**は、`--session` に所有者のセッションを渡したときだけ受け付けます（`Command.needs_owner`）。Claude Code ではさらに、`CLAUDE_CODE_SESSION_ID` が呼び出し元の会話を名指せるとき、その値とも一致する必要があります（`common/sessions.py` の `require_caller`）。会話が Rewind やフォーク（Orca の rewind、`--fork-session` など）で別のセッションに代わったあと、古い `--session` のままの操作は止まります。環境変数がないとき（人間が外の端末から動かすとき）は今までどおりです。`status`、`doctor`、人間専用の `recover` は所有者を問いません。
 - **開始**は「開始待ちの記録 → run の作成 → 紐付け」の3段階です。run は一時ディレクトリに全部作ってから rename で置くので、途中の状態の run は現れません。途中で止まった場合、次の入力で、作成済みなら紐付けを完了し、未作成なら開始待ちを取り消します。runner の `start`（Implement）は、開始待ちと引数を dispatch ロックの中で確かめた後、ロックを外してスナップショットと開始の記録を一時ディレクトリ（`.creating-<run_id>.start`）に準備し、ロックを取り直して、開始待ちが同じことと作業場所が空いていることを確かめてから run を作ります。status / doctor はロックを取らないので、準備中の一時ディレクトリも作りかけとして表示します。

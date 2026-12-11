@@ -107,11 +107,11 @@ class DistributionTests(unittest.TestCase):
     def test_static_validate_current_bundle(self):
         result = package.validate(self.clone())
         self.assertEqual(result["marketplace"], "devflow-marketplace")
-        self.assertEqual(result["plugins"], {"devflow": "0.21.0"})
+        self.assertEqual(result["plugins"], {"devflow": "0.22.0"})
 
     def test_release_versions_are_consistent(self):
         manifest = json.loads((ROOT / "plugins/devflow/.claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "0.21.0")
+        self.assertEqual(manifest["version"], "0.22.0")
         package = ROOT / "plugins/devflow/scripts/devflow_core"
         defining = []
         for source in sorted(package.rglob("*.py")):
@@ -262,28 +262,35 @@ class DistributionTests(unittest.TestCase):
             package.validate(cloned)
 
     def test_no_workflow_repeats_the_rules_for_every_reviewer(self):
-        # common/reviewer-rules.md is the one place for what every reviewer is asked,
-        # and common/design-balance.md for the design judgment criteria (its Design
-        # balance section). A workflow's reviewer.md and the workflow references do
-        # not repeat them; the references point to that section instead.
+        # common/reviewer-rules.md is the one place for what every reviewer is asked, and the
+        # design balance document (bundled as common/design-balance.md, replaceable by the
+        # design_balance setting) for the points of view. A workflow's reviewer.md, the focus
+        # documents and the workflow references do not repeat them; they name no heading that a
+        # replaced document may not have, the reviewer instructions and too_much point to the
+        # document, and the references point to the run's copy.
         plugin = ROOT / "plugins" / "devflow"
         core = plugin / "scripts" / "devflow_core"
         rules = " ".join(" ".join((core / "common" / name).read_text(encoding="utf-8")
                                   for name in ("reviewer-rules.md", "design-balance.md")).split())
         sentences = [part.strip() for part in re.split(r"(?<=[.:])\s+", rules) if len(part.strip()) >= 30]
         self.assertGreaterEqual(len(sentences), 5)
-        for flow in ("plan", "implement"):
-            text = " ".join((core / flow / "reviewer.md").read_text(encoding="utf-8").split())
-            self.assertIn("The rules for every DevFlow reviewer, then the shared points of view (the Design balance "
-                          "section), come after these instructions.", text)
+        focuses = sorted((core / "common" / "focus").glob("*.md"))
+        pointing = [core / "common" / "reviewer-rules.md", core / "plan" / "reviewer.md",
+                    core / "implement" / "reviewer.md", core / "common" / "focus" / "too_much.md"]
+        references = [plugin / "references" / name for name in ("plan-workflow.md", "implement-workflow.md")]
+        for path in dict.fromkeys(pointing + focuses + references):
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            with self.subTest(path=path.name):
+                self.assertNotIn("Design balance section", text)
+                if path in references:
+                    for part in ("`design-balance.md`", "`run_dir`"):
+                        self.assertIn(part, text)
+                elif path in pointing:
+                    self.assertIn("design balance document", text)
+            if path.name == "reviewer-rules.md":
+                continue
             for sentence in sentences:
-                with self.subTest(flow=flow, sentence=sentence[:40]):
-                    self.assertNotIn(sentence, text)
-        for name in ("plan-workflow.md", "implement-workflow.md"):
-            text = " ".join((plugin / "references" / name).read_text(encoding="utf-8").split())
-            self.assertIn("Design balance section in `scripts/devflow_core/common/design-balance.md`", text)
-            for sentence in sentences:
-                with self.subTest(reference=name, sentence=sentence[:40]):
+                with self.subTest(path=path.name, sentence=sentence[:40]):
                     self.assertNotIn(sentence, text)
 
     def test_the_review_limit_question_and_the_chained_start_keep_the_host_going(self):
@@ -350,19 +357,20 @@ class DistributionTests(unittest.TestCase):
             self.assertIn(part, flow)
 
     def test_the_usage_context_has_one_place_and_the_workflows_point_to_it(self):
-        # The usage context is one paragraph of the Design balance section (its own file); the
-        # severity rules and the Recommendations section use it, and the workflows only point to them.
+        # The usage context is one paragraph of the rules' Sources and definitions section, so a
+        # replaced design balance document keeps it; the severity rules and the Recommendations
+        # section use it, and the workflows only point to them.
         plugin = ROOT / "plugins" / "devflow"
         core = plugin / "scripts" / "devflow_core"
         references = plugin / "references"
         rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
         balance = (core / "common" / "design-balance.md").read_text(encoding="utf-8")
-        design = balance[balance.index("### Design balance"):]
-        paragraphs = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", design))
+        definitions = rules[rules.index("### Sources and definitions"):rules.index("### What to report")]
+        paragraphs = [text for text in (" ".join(part.split()) for part in re.split(r"\n[ \t]*\n", definitions))
                       if text.startswith("The usage context is")]
         self.assertEqual(len(paragraphs), 1)
-        self.assertEqual(" ".join(balance.split()).count("The usage context is"), 1)
-        self.assertNotIn("The usage context is", " ".join(rules.split()))
+        self.assertEqual(" ".join(rules.split()).count("The usage context is"), 1)
+        self.assertNotIn("The usage context is", " ".join(balance.split()))
         for part in ("the people", "where it runs", "what crosses its boundary", "the data it handles",
                      "its scale", "unknown", "the wider one", "a departure from the plan"):
             self.assertIn(part, paragraphs[0])
@@ -409,7 +417,7 @@ class DistributionTests(unittest.TestCase):
     def test_the_interview_criteria_and_the_developer_policy_each_have_one_place(self):
         # The criteria for the questions a recommended interview lets the host decide live
         # only in the plan reviewer's instructions; the developer's policy is one paragraph
-        # of the Design balance section every reviewer and the host read.
+        # of the rules' Sources and definitions section every reviewer and the host read.
         plugin = ROOT / "plugins" / "devflow"
         core = plugin / "scripts" / "devflow_core"
         heading = r"(?m)^## Questions the host decided in the interview$"
@@ -417,12 +425,12 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(re.findall(heading, (core / "implement" / "reviewer.md").read_text(encoding="utf-8")), [])
         rules = (core / "common" / "reviewer-rules.md").read_text(encoding="utf-8")
         balance = (core / "common" / "design-balance.md").read_text(encoding="utf-8")
-        design = balance[balance.index("### Design balance"):]
-        paragraphs = [part for part in design.split("\n\n") if part.startswith("The developer's policy is")]
+        definitions = rules[rules.index("### Sources and definitions"):rules.index("### What to report")]
+        paragraphs = [part for part in definitions.split("\n\n") if part.startswith("The developer's policy is")]
         self.assertEqual(len(paragraphs), 1)
         for name in ("`CLAUDE.md`", "`AGENTS.md`"):
             self.assertIn(name, paragraphs[0])
-        self.assertNotIn("The developer's policy is", rules + balance.replace(design, ""))
+        self.assertNotIn("The developer's policy is", rules.replace(definitions, "") + balance)
         # Every review that starts a reviewer is preceded by the sharing check, one paragraph in each
         # workflow on short lines (Devin's Read cuts long lines), which the review step points to.
         heading = "**Sharing check before each review.**"
@@ -801,14 +809,14 @@ class DistributionTests(unittest.TestCase):
             # All paths were generated and checked in this test, not untrusted ZIP input.
             archive.extractall(extracted)
         release = extracted / "devflow"
-        self.assertEqual(package.validate(release)["version"], "0.21.0")
+        self.assertEqual(package.validate(release)["version"], "0.22.0")
         independent = self.base / "devflow-only"
         shutil.copytree(release / "plugins" / "devflow", independent)
         self.assertFalse((independent / "shared").exists())
         result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), "--version"],
             cwd=self.base, capture_output=True, encoding="utf-8", timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("0.21.0", result.stdout)
+        self.assertIn("0.22.0", result.stdout)
         for flow in ("plan", "implement"):
             with self.subTest(flow=flow):
                 result = subprocess.run([sys.executable, "-B", str(independent / "scripts" / "devflow.py"), flow, "--help"],

@@ -25,11 +25,11 @@ from .hosts import HOSTS, CanonicalEvent, canonical_payload
 from .storage import (JSON_LIMIT, atomic_json, check_json_file, check_json_size, digest, digest_file, file_lock, json_bytes,
                       no_symlinks, now, parse_json, read_json, replace_file, within, write_new)
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # Older run formats and the releases that wrote them; they are never continued.
 # A format that was never released has no name and is shown generically.
 RELEASES = {1: "0.1.x", 2: "0.2.x", 3: "0.3.x", 6: "0.4.x", 7: "0.5.x", 8: "0.6.x", 9: "0.7.x", 10: "0.8.x–0.12.x",
-            11: "0.13.x–0.20.x"}
+            11: "0.13.x–0.20.x", 12: "0.21.x"}
 
 
 def release_name(version: int) -> str:

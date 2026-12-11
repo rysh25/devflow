@@ -745,15 +745,16 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_released_run_formats_have_names_and_unreleased_ones_are_generic(self):
         self.assertEqual(runs.RELEASES, {1: "0.1.x", 2: "0.2.x", 3: "0.3.x", 6: "0.4.x", 7: "0.5.x", 8: "0.6.x",
-                                         9: "0.7.x", 10: "0.8.x–0.12.x", 11: "0.13.x–0.20.x"})
+                                         9: "0.7.x", 10: "0.8.x–0.12.x", 11: "0.13.x–0.20.x",
+                                         12: "0.21.x"})
         for version, release in runs.RELEASES.items():
             with self.subTest(version=version):
                 self.assertEqual(runs.release_name(version), release)
         # Formats 4 and 5 were never released (0.4.0 development); they are named generically.
-        self.assertEqual(runs.SCHEMA_VERSION, 12)
+        self.assertEqual(runs.SCHEMA_VERSION, 13)
         self.assertEqual(runs.release_name(4), "an older version (run format 4)")
         self.assertEqual(runs.release_name(5), "an older version (run format 5)")
-        self.assertEqual(runs.release_name(13), "an older version (run format 13)")
+        self.assertEqual(runs.release_name(14), "an older version (run format 14)")
 
 
 class AfterReviewFailureTests(unittest.TestCase):
