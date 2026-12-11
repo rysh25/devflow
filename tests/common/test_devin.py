@@ -138,7 +138,8 @@ class DevinReviewerTests(unittest.TestCase):
 
     def prepare(self, config):
         return reviewers.prepare_review(config, b"packet", self.work, self.schema, self.instructions,
-                                        cwd=self.project, probe=reviewers.preflight(config, cwd=self.project))
+                                        cwd=self.project, probe=reviewers.preflight(config, cwd=self.project),
+                                        design_balance="")
 
     def run_review(self, mode="pass", validate=lambda value: value, **changes):
         config = self.config(mode, **changes)
@@ -601,7 +602,8 @@ class DevinReviewerTests(unittest.TestCase):
         os.chdir(runner)
         self.addCleanup(os.chdir, cwd)
         prepared = reviewers.prepare_review(config, b"packet", self.work, self.schema, self.instructions,
-                                            cwd=self.project, probe=reviewers.preflight(config, cwd=self.project))
+                                            cwd=self.project, probe=reviewers.preflight(config, cwd=self.project),
+                                        design_balance="")
         reviewers.run_review(prepared, lambda value: value)
         self.assertTrue((runner / "real" / "probes.jsonl").is_file())  # the trust check
         self.assertTrue((runner / "real" / "calls.jsonl").is_file())   # the review

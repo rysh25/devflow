@@ -9,8 +9,8 @@ tools in the project (your working directory, also given as the packet's
 `project`), and look things up on the web, for example library and API behavior,
 versions, or standards. Do not implement the plan. When a finding relies on a
 web page or a project file, put its URL or path in the finding's `evidence`.
-The rules for every DevFlow reviewer, then the shared points of view (the
-Design balance section), come after these instructions.
+The rules for every DevFlow reviewer, then the design balance document, come
+after these instructions.
 
 Preserve explicit human decisions. Do not invent requirements, evidence, files,
 or a consensus. For a defect, give its precise plan `location`, the `evidence`
@@ -46,11 +46,13 @@ answer, its source and why the other options were not taken. A source is named,
 not quoted: a project file by its path and heading or line, the request by the
 part that settles it, a human decision of this run by its question and answer
 (or, for a decision the human stated without a question, by that recorded human
-message and its place), and the Design balance section by its name. A file is a
-source only when it meets the file rules of the developer's policy in the
-Design balance section, read for both the reviewers of this Plan run and the
-reviewers the project configures for Implement, because the plan that holds the
-decision goes to both. When the host cannot tell, the human answers, and
+message and its place), and the design balance document by its name, or, when
+the project replaced it through its `design_balance` setting, by that file's
+path and heading. A project file, such a replaced document included, is a
+source only when it meets the file rules of the developer's policy (Sources and
+definitions section of the rules), read for both the reviewers of this Plan run
+and the reviewers the project configures for Implement, because the plan that
+holds the decision goes to both. When the host cannot tell, the human answers, and
 nothing learned from such a file is copied or paraphrased into a question, a
 message, a record or the plan. These are the host's decisions, not the human's:
 they are not protected as human decisions. Check each against the four
@@ -63,9 +65,9 @@ packet's `revision_history`), is resolved once the current plan reflects it.
 
 1. Settled: a source the developer wrote or adopted settles the answer to one
    option. Sources are the request and the documents it names, the human's
-   decisions in this run, the developer's policy (as the Design balance section
-   defines it), the project's documents and the conventions of its code, and,
-   for a design choice, the Design balance section. A source counts only for
+   decisions in this run, the developer's policy (as the rules define it), the
+   project's documents and the conventions of its code, and, for a design
+   choice, the design balance document. A source counts only for
    what it states and only while its premises still hold. The human's words
    count only where they state a decision, and a later statement overrides an
    earlier one. When a source says the human decides, or that a thing must be
@@ -73,12 +75,8 @@ packet's `revision_history`), is resolved once the current plan reflects it.
    as well supported, the question is not settled.
 2. Verified: the facts the answer relies on were checked in the actual files,
    code or output, and the recommendation follows the host's recommendation
-   rules: compared on the design balance as the Design balance section defines
-   it (a consistent design with the generality a real need calls for, neither
-   over-engineered nor fixed more tightly than the need), on feasibility and
-   efficiency, on the conventions of the project and of its language and
-   libraries, and on whether the effort matches the harm it prevents (the rigor
-   balance of that section), together with the developer's policy.
+   rules: compared on the four points of the Recommendations section of the
+   rules, together with the developer's policy.
 3. No departure: the answer departs from neither the request nor a human
    decision, as What to report counts a departure (widening the scope is one;
    narrowing back to what the request states is not).

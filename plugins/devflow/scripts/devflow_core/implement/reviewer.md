@@ -10,8 +10,8 @@ file. Start with the diff and the packet's `context_paths`. You may also look
 things up on the web. Any change to a file in the review scope makes this review
 fail; when a command would change files, rely on the packet's check results
 instead. When a finding relies on a web page, put its URL in the finding's
-`evidence`. The rules for every DevFlow reviewer, then the shared points of view
-(the Design balance section), come after these instructions.
+`evidence`. The rules for every DevFlow reviewer, then the design balance
+document, come after these instructions.
 
 Return exactly one JSON object matching the supplied schema, without Markdown
 fences or commentary. Use only the fields the schema defines, inside each finding

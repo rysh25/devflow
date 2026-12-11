@@ -165,17 +165,20 @@ class ClaudeTests(unittest.TestCase):
             instructions.write_text('Review this.')
             config = {"id": "claude", "kind": "claude", "command": ["claude"], "model": "opus",
                       "effort": "high", "timeout_seconds": 60}
-            prepared = reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={})
+            prepared = reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={},
+                                                design_balance="")
             self.assertIn("--verbose", prepared.argv)
             self.assertEqual(prepared.argv[prepared.argv.index("--json-schema") + 1],
                              '{"description":"\\u65e5\\u672c\\u8a9e","type":"object"}')
             self.assertCountEqual(root.iterdir(), [schema, instructions])
             with patch.object(reviewers, "CLAUDE_INPUT_BYTES", 1):
                 with self.assertRaisesRegex(ReviewerError, "10,000,000"):
-                    reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={})
+                    reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={},
+                                                design_balance="")
             schema.write_text(json.dumps({"description": "x" * 8192}))
             with self.assertRaisesRegex(ReviewerError, "8 KiB"):
-                reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={})
+                reviewers.prepare_review(config, b"packet", root / "process", schema, instructions, cwd=root, probe={},
+                                                design_balance="")
 
     def test_windows_argv_counts_quoted_utf16_units_including_terminator(self):
         reviewers._check_argv_length(['claude', 'x'*32759], windows=True)

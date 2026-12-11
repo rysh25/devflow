@@ -89,8 +89,8 @@ class ImplementWorkflow(Workflow):
             raise DevFlowError("The input plan must be a UTF-8 Markdown file")
         # The workspace is decided once, before anything is created, and frozen.
         workspace = resolve_workspace(project, options.get("workspace"), config["snapshot"]["mode"])
-        from ..common.focus import resolve
-        focus = resolve(project, config)
+        from ..common.focus import resolve, resolve_design_balance
+        focus = {**resolve(project, config), **resolve_design_balance(project, config)}
         data = _plan_bytes(plan, config["max_plan_bytes"])
         if chain and digest(data) != chain["plan_hash"]:
             # Compared on the bytes the run keeps, so a later rewrite cannot slip in.
@@ -254,9 +254,10 @@ class ImplementWorkflow(Workflow):
         # doctor keeps its own frozen-config comparison.
         if not frozen:
             from .snapshot import validate_patterns
-            from ..common.focus import resolve
+            from ..common.focus import resolve, resolve_design_balance
             validate_patterns(config["snapshot"])
             resolve(project, config)
+            resolve_design_balance(project, config)
         return {"warnings": ([] if config["checks"] else
                              ["No implementation checks configured; every revised snapshot requires actual human validation"])}
 

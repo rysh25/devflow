@@ -1,6 +1,8 @@
-"""Review focuses: settings, where each document comes from, doctor, and freezing at start."""
+"""Review focuses and the design balance document: settings, where each document comes from,
+doctor, and freezing at start."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -160,6 +162,119 @@ class PlanFocusTests(PlanRunFixture):
             self.engine.review(self.run_id)
         self.assertIn("project focus at start", prompts[0])
         self.assertNotIn("changed after start", prompts[0])
+
+
+class DesignBalanceTests(RuntimeFixture):
+    """``design_balance``: the run record ``design-balance.md``, its checks, and freezing at start."""
+
+    def setUp(self):
+        super().setUp()
+        _git(self.project, "init", "-q")
+        self.document = self.project / "docs" / "balance.md"
+        self.document.parent.mkdir()
+
+    def configure(self, value):
+        atomic_json(self.project / "devflow.config.json", {
+            "schema_version": 1, "design_balance": value, "reviewers": [_reviewer("general")],
+            "implement": {"snapshot": {"mode": "files"}, "checks": [
+                {"id": "verify", "argv": [sys.executable, "-c", "pass"], "timeout_seconds": 10, "required": True}]}})
+
+    def test_the_run_records_the_bundled_document_by_default(self):
+        self.configure(None)
+        run = self.implement_start()
+        self.assertEqual((self.run_dir("implement", run) / "design-balance.md").read_bytes(),
+                         focus.DESIGN_BALANCE.read_bytes())
+
+    def test_the_run_records_the_tracked_document(self):
+        self.document.write_bytes(b"## Project balance\n")
+        _git(self.project, "add", "docs/balance.md")
+        self.configure("docs/balance.md")
+        run = self.implement_start()
+        self.assertEqual((self.run_dir("implement", run) / "design-balance.md").read_bytes(),
+                         b"## Project balance\n")
+
+    def test_a_document_that_cannot_be_used_stops_doctor_and_start(self):
+        outside = self.base / "outside.md"
+        outside.write_text("outside\n", encoding="utf-8")
+
+        def untracked():
+            self.document.write_text("untracked\n", encoding="utf-8")
+
+        def index_symlink():  # a regular file in the work tree that the index holds as a link
+            self.document.write_text("link\n", encoding="utf-8")
+            blob = subprocess.run(["git", "-C", str(self.project), "hash-object", "-w", "docs/balance.md"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+            _git(self.project, "update-index", "--add", "--cacheinfo", f"120000,{blob},docs/balance.md")
+
+        def outside_link():  # a regular file in the index that the work tree replaces with a link
+            self.document.write_text("inside\n", encoding="utf-8")
+            _git(self.project, "add", "docs/balance.md")
+            self.document.unlink()
+            self.document.symlink_to(outside)
+
+        def too_large():
+            self.document.write_bytes(b"x" * (focus.MAX_DOCUMENT_BYTES + 1))
+            _git(self.project, "add", "docs/balance.md")
+
+        def not_utf8():
+            self.document.write_bytes(b"\xff\xfe")
+            _git(self.project, "add", "docs/balance.md")
+
+        def not_git():
+            shutil.rmtree(self.project / ".git")
+
+        for case in (untracked, index_symlink, outside_link, too_large, not_utf8, not_git):
+            with self.subTest(case=case.__name__):
+                if self.document.is_symlink() or self.document.exists():
+                    self.document.unlink()
+                if not (self.project / ".git").exists():
+                    _git(self.project, "init", "-q")
+                _git(self.project, "rm", "-q", "--cached", "--ignore-unmatch", "docs/balance.md")
+                try:
+                    case()
+                except OSError as exc:  # a system that cannot make links
+                    self.skipTest(f"cannot prepare {case.__name__}: {exc}")
+                self.configure("docs/balance.md")
+                for workflow in ("plan", "implement"):
+                    with self.assertRaisesRegex(DevFlowError, "design_balance docs/balance.md"):
+                        WORKFLOWS[workflow].doctor(self.project, self.config(workflow), host="claude")
+                runs = self.project / ".devflow" / "runs" / "implement"
+                before = set(runs.iterdir()) if runs.exists() else set()
+                with self.assertRaisesRegex(DevFlowError, "design_balance docs/balance.md"):
+                    self.implement_start()
+                self.assertEqual(set(runs.iterdir()) if runs.exists() else set(), before)
+
+    def config(self, workflow):
+        return WORKFLOWS[workflow].load_config(read_project_settings(self.project, "claude", WORKFLOWS))
+
+
+class PlanDesignBalanceTests(PlanRunFixture):
+    def test_plan_reviews_use_the_design_balance_document_frozen_at_start(self):
+        (self.project / ".git").rmdir()
+        _git(self.project, "init", "-q")
+        document = self.project / "docs" / "balance.md"
+        document.parent.mkdir()
+        document.write_text("## Marker A balance\n", encoding="utf-8")
+        _git(self.project, "add", "docs/balance.md")
+        atomic_json(self.project / "devflow.config.json", {
+            "schema_version": 1, "design_balance": "docs/balance.md", "reviewers": [_reviewer("general")]})
+        self.ready()
+        document.write_text("## Marker B balance\n", encoding="utf-8")
+        _git(self.project, "add", "docs/balance.md")
+        prompts = []
+
+        def respond(prepared, validate):
+            prompts.append(prepared.prompt.decode("utf-8"))
+            return adapter_result(validate(review_value()))
+
+        with patch(RUN_REVIEW, side_effect=respond):
+            self.engine.review(self.run_id)
+        head = prompts[0].partition("## Required output schema\n")[0]
+        self.assertIn("## Marker A balance", head)
+        self.assertNotIn("Marker B", head)
+        self.assertNotIn(focus.DESIGN_BALANCE.read_text(encoding="utf-8").splitlines()[0], head)
+        self.assertLess(head.index("### Recommendations"), head.index("## Marker A balance"))
+
 
 if __name__ == "__main__":
     unittest.main()

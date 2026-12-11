@@ -20,7 +20,8 @@ INTERVIEW_AUTO_MODES = ("ask", "recommended")
 REVIEWER_FIELDS = frozenset({"id", "kind", "command", "model", "effort", "timeout_seconds", "focus", "when"})
 REVIEWER_REQUIRED = REVIEWER_FIELDS - {"focus", "when"}
 CONFIG_FILES = ("devflow.config.json", "devflow.config.local.json")
-SHARED_SETTINGS = ("reviewers", "review_rounds", "rounds_end_when", "on_review_limit", "focus_directory")
+SHARED_SETTINGS = ("reviewers", "review_rounds", "rounds_end_when", "on_review_limit", "focus_directory",
+                   "design_balance")
 #: Settings that no longer exist, with the guidance their error gives.
 REMOVED_SETTINGS = {
     "auto_accept_at_review_limit": ("auto_accept_at_review_limit was removed in DevFlow 0.13.0; use "

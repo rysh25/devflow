@@ -10,7 +10,7 @@ import shutil
 from ..common.hosts import executable_name, host_profile
 
 from ..common.errors import DevFlowError
-from ..common.focus import validate_directory
+from ..common.focus import validate_design_balance, validate_directory
 from ..common.paths import safe_name
 from .interview import INTERVIEW_NAME_PATTERN, inspect_interview_skill
 from ..common.review import check_rounds
@@ -63,7 +63,7 @@ def validate_stage(config: dict) -> dict:
 
 def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
     expected = {"schema_version", "grill_skill", "review_rounds", "rounds_end_when", "on_review_limit",
-                "max_packet_bytes", "reviewers", "publish", "focus_directory", INTERVIEW_AUTO_KEY}
+                "max_packet_bytes", "reviewers", "publish", "focus_directory", "design_balance", INTERVIEW_AUTO_KEY}
     if set(config) - expected:
         raise DevFlowError(f"Unknown configuration fields: {sorted(set(config) - expected)}")
     if type(config.get("schema_version")) is not int or config.get("schema_version") != 1:
@@ -74,6 +74,7 @@ def _validate(config: dict, *, match_reviewer_limit: bool) -> dict:
         raise DevFlowError("grill_skill must be an installed skill name, with no leading slash.")
     interview_auto(config)
     validate_directory(config.get("focus_directory"))
+    validate_design_balance(config.get("design_balance"))
     limit = config.get("max_packet_bytes")
     if type(limit) is not int or not 1024 <= limit <= 16 * 1024 * 1024:
         raise DevFlowError("max_packet_bytes must be between 1 KiB and 16 MiB.")

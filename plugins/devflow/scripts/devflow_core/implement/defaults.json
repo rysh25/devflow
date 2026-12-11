@@ -4,6 +4,7 @@
   "rounds_end_when": "approved",
   "on_review_limit": "ask",
   "focus_directory": null,
+  "design_balance": null,
   "max_check_attempts": 3,
   "binary_changes": "warn",
   "max_plan_bytes": 1048576,

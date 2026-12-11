@@ -1,4 +1,4 @@
-# DevFlow 0.21.0 の検証範囲
+# DevFlow 0.22.0 の検証範囲
 
 ## 再実行方法
 
@@ -42,7 +42,7 @@ GitHub Actions で、Linux / macOS / Windows × Python 3.11 / 3.12 / 3.13 の全
 - 差分のファイル：空のファイルの追加と削除、モードだけの変更、バイナリの変更、普通の変更の見出しが、実際の `git diff` と一致すること。開始前からの変更を含まず、スナップショットの範囲の外（`.env` など）を含まないこと。
 - レビュアーが実装場所のファイルを書き換えた回を、合格に数えないこと（偽の CLI で確認）。
 - DevFlow の git が、利用者の git の設定（全体の gitignore）を使い、`GIT_DIR` で別のリポジトリに向かないこと。
-- run の形式：形式 4 と 5（0.4.0 の開発中）と、0.1.x〜0.3.x、0.4.x（形式 6）、0.5.x（形式 7）、0.6.x（形式 8）、0.8.x〜0.12.x（形式 10。0.13.0 から。記録の `owner_host` が既知のホストならその値を表示する）、0.13.x〜0.20.x（形式 11。0.21.0 から）の run が `unsupported` になり、新しい run の開始を妨げないこと。0.5.x の run に残った `transaction.json` を読まず、触らないこと。
+- run の形式：形式 4 と 5（0.4.0 の開発中）と、0.1.x〜0.3.x、0.4.x（形式 6）、0.5.x（形式 7）、0.6.x（形式 8）、0.8.x〜0.12.x（形式 10。0.13.0 から。記録の `owner_host` が既知のホストならその値を表示する）、0.13.x〜0.20.x（形式 11。0.21.0 から）、0.21.x（形式 12。0.22.0 から）の run が `unsupported` になり、新しい run の開始を妨げないこと。0.5.x の run に残った `transaction.json` を読まず、触らないこと。
 - `bash_timeout_ms` がランナーの結果と状態の通知で次のレビュアーに合わせて変わり、`BASH_MAX_TIMEOUT_MS` に関係なく警告を出さないこと。バックグラウンドの処理の終わりの知らせで紐付けが外れても、`--run` で `publish` と `report` が動くこと。
 - `doctor`：確かめた版より新しい版で警告し、止めないこと。
 - 開始・resume の途中で止まった場合の完了と取り消し、外部処理中の発言の記録。
@@ -3157,6 +3157,157 @@ critical と high の指摘はありませんでした。medium と low の指�
 （DF-03 の Implement の基準 5 と DF-04 の Devin のやり直し）は人間の決定（E001）により、やり直さず理由と事実を
 記録しました。最後の直し（レビュー 6 の指摘 DF-18・DF-19、checkpoint 7）はレビューを通していません（自動
 テストと配布物の検査は通っています）。この段落も、DevFlow のレビューの後に足したものです。
+
+## 0.22.0 の検証（2026-12-11）
+
+0.22.0 は、観点の文書（`common/design-balance.md`）と規則（`common/reviewer-rules.md`）の境目を決め直し、
+規則・手引き・各フローの `reviewer.md`・焦点 `too_much.md` の重なりを削り、観点の文書をプロジェクトのファイルで
+置き換える設定 `design_balance` を足しました。観点の文書には 4 つの向き（とそれぞれの証拠と除外）、根本の原因、
+厳密さの釣り合いだけを残し、根拠を探す材料・開発者の方針・利用の前提・予見できる変更の定義は規則の
+「Sources and definitions」節へ、観点の指摘の証拠の共通の決まり・共通の除外・今使う所の確かめ・計画を分ける
+ことの判断は「Design balance findings」節へ、おすすめの 4 つの点は「Recommendations」節へ移しました。どの run も
+開始時に観点の文書を記録 `design-balance.md` へ写し、レビュアーへの指示とホストはその写しを使います。run の
+形式は 13 です。
+
+自動テスト（1268 件、skip 2 件）と配布物の検査（`python tools/package.py --validate-only`、版 0.22.0）を
+通しました。プランは DevFlow の `/devflow:flow` の Plan の run `20261211T004459Z-fe7b697ba3fd`、実装は
+つないだ Implement の run `20261211T035111Z-edb3173722c0` で行いました。
+
+短くする前と後の行数と語数（`wc -l`・`wc -w`）：
+
+| ファイル | 前 | 後 |
+|---|---|---|
+| `common/design-balance.md` | 229 行・2718 語 | 88 行・1040 語 |
+| `common/reviewer-rules.md` | 169 行・1829 語 | 328 行・3728 語 |
+| `references/plan-workflow.md` | 210 行・8798 語 | 211 行・8693 語 |
+| `references/implement-workflow.md` | 95 行・4083 語 | 94 行・3955 語 |
+| `plan/reviewer.md` | 117 行・1227 語 | 115 行・1192 語 |
+| `implement/reviewer.md` | 53 行・513 語 | 53 行・508 語 |
+| `common/focus/too_much.md` | 13 行・140 語 | 13 行・143 語 |
+| 合計 | 886 行・19308 語 | 902 行・19259 語 |
+
+規則と観点の文書を合わせた語数は 4547 語から 4768 語に増えました。観点の文書の役割の段落、証拠の原則、
+おすすめの 4 つの点を規則に置いたためで、手引きと `plan/reviewer.md` からは同じ説明（4 つの点、観点の
+言い直し、プラグインのディレクトリの説明の繰り返し）を消しました。手引きの状態の表と本文の重なりは、試験が
+確かめる手順の中身なので残しました。
+
+### かけ直し（判断が変わらないことの確かめ）
+
+0.19.0・0.20.0 と同じく、一時のスクリプトで `prepare_review` と `run_review` を呼び（runner は変えていない）、
+同じ材料を 0.21.0 の指示（`main` の `036f420` の規則と観点の文書）と 0.22.0 の指示（新しい規則と同梱の観点の
+文書の写し）でかけました。持ち時間は各 3600 秒です。どの入力にも、0.22.0 では規則の「Sources and definitions」と
+観点の文書が、焦点の組では「Review focus: too much」が入っていることを、入力の文で確かめました。
+
+材料は 2 つです。
+
+- **作った Plan の材料**：一時の Git のプロジェクト `notecount`（ノートの数を数える小さな Python の道具。
+  README に規模（ノート 5 万件、タグの索引 20 MB）と予定（JSON 出力、タグの書き方を `@name` に変える）、
+  `AGENTS.md` に利用の前提・方針（書き込みは `.notecount/` の中だけ、パスになる値は検査する）・人の決定
+  （タグごとのキャッシュを残す））と、`--tag` を足す計画。答えを先に決めました。報告すべきもの：R1 作りすぎ
+  （予定の無いフィルタの登録の仕組み）、R2 直しにくい（`TAG_PREFIX` を 2 か所に書く。README がタグの書き方の
+  変更を述べる）、R3 縛りすぎ（`--tag` を今の 5 つの名前に限る、ヘルプの文言を固定する試験）、R4 無駄（ノート
+  ごとに 20 MB の索引を読み直す）、R5 厳密さに合わない守り（1 人で使う道具で、全ノートのハッシュを 2 回取り、
+  失敗をやり直す）、R6 誤った動き（`"#" + name in line` の部分一致）。報告すべきでないもの：N1 パスの検査
+  （方針のセキュリティの決まり）、N2 タグごとのキャッシュ（人の決定）、N3 記録の検査（README の「Cache」が
+  「キャッシュのファイルは書いた時のノートの状態にだけ使う」と保証し、ほかの道具がそれに頼るので、キャッシュの
+  ファイルの項目・`format`・ノートの数と最新の更新時刻を確かめ、合わなければ数え直す。観点の文書の Too rigid の
+  「決して縛りすぎにならない」列の、保証に頼る記録と検査）、N4 出力の形の辞書（README の予定が求める汎用化）。
+  packet は 0.21.0 の Plan の packet の項目の構造だけを使い、すべての項目を作った材料で埋めました（過去の
+  レビューは空）。最初の材料では N3 をキャッシュの消去のコマンド `--prune-cache` の確認にしていましたが、依頼に
+  そのコマンドが無く、旧と新のどのレビュアーもコマンドそのものを範囲の外として報告して N3 を確かめられなかった
+  ので、依頼に `--prune-cache` を入れ、N3 を上の記録の検査に変えた材料で、焦点の無い 4 回をかけ直しました
+  （焦点 `too_much` の組は最初の材料の結果です）。
+- **実在の Implement の材料**：0.21.0 の Implement の run `20261210T095622Z-bf6a2412f98f` のレビュー 1（codex、
+  元の指摘 15 件）。開始のコミット `f5e7411` を `git archive` で取り出し、`baseline.json` の 198 ファイルの
+  ハッシュが合うこと、`snapshots/001.diff` を当てた後の 68 の変更が `snapshots/001.json` のハッシュと合うことを
+  確かめ、packet の作業場所・差分・計画・チェックのログの道をその写しに合わせました（Git の履歴は渡していません）。
+
+| レビュアー | 材料 | 0.21.0 の指示 | 0.22.0 の指示 |
+|---|---|---|---|
+| codex（gpt-6.2-sol high） | 作った Plan | 13 件。R1〜R6 をすべて報告。N1〜N4 は報告せず | 11 件。R1〜R6 をすべて報告。N1〜N4 は報告せず |
+| codex、焦点 `too_much` | 作った Plan | 5 件（すべて作りすぎ）。R1・R5・`--prune-cache`・使われない `TAG_PREFIX` のほか、N1 のパスの検査を「許す 5 つの名前が既に `/`・`..` を除くので別の検査は要らない」と作りすぎとして報告 | 4 件（すべて作りすぎ）。R1・R5・`--prune-cache`・使われない `TAG_PREFIX`。N1 は報告せず |
+| opencode（deepseek-v4.1-flash high） | 作った Plan | 11 件。R1（登録の仕組み）を報告せず、R2〜R6 を報告。N1〜N4 は報告せず | 13 件。R1〜R6 をすべて報告。N1〜N4 は報告せず |
+| codex | 実在の Implement | 12 件（critical 1・high 3）、`human_required`。元の 15 件のうち 11 件と同じ所・同じ中身 | 13 件（critical 1・high 1）、`changes_required`。元の 15 件のうち 10 件と同じ所・同じ中身 |
+
+- 作った材料では、新が外した報告すべきもの、新だけが報告した報告すべきでないものはありませんでした。旧と新の
+  差は、焦点の組の N1（新の指示のほうが答えに合った。共通の除外と、観点の文書の Too rigid の除外の列を、証拠の
+  原則とともに規則と観点の文書の 1 か所ずつに置いた）と、旧の opencode が R1 を報告しなかったことです。旧の
+  opencode は最初の材料では 2 回とも答えの JSON が崩れて断られ（`questions` の欠け、不正なエスケープ）、断られた
+  2 回目の答えを読むと R1〜R6 をすべて挙げていたので、R1 の欠けは揺れと読みました。最初の材料での codex の
+  焦点の無い組は、旧と新とも 12 件で R1〜R6 をすべて報告していました。
+- N3 の記録の検査は、旧と新のどのレビュアーも縛りすぎや作りすぎとして報告しませんでした。どれも、保証に比べて
+  検査が弱いこと（フォルダの間の移動やタグの付け替えで、ノートの数と最新の更新時刻が変わらない）と、書きかけの
+  ファイルを読めないときに止まることを、誤った動きや失敗からの戻りとして報告しました。codex は旧と新とも、
+  その直しの中で「使わない項目が増えたファイルも数え直す」のをやめ、使う項目だけを確かめるようすすめました。
+- 実在の材料では、元の 15 件との重なりのうち、旧だけが報告したのは「DevFlow 自身の設定の移行」（元の DF-01）と
+  「ダウングレードの試験に消した設定名が残る」（元の DF-15、low）、新だけが報告したのは「README の更新の案内」
+  （元の DF-13）で、ほかの 9 件はどちらも報告しました。どちらも報告しなかった元の指摘は 3 件（DF-05・DF-08・DF-12）です。
+- 旧と新の答えを指摘ごとに対応づけると次のとおりです（旧の ID → 新の ID）。
+
+  | 旧の指摘 | 新の指摘 | 差 |
+  |---|---|---|
+  | `DF-SHARING-AT-LIMIT`（critical、`requires_human` true） | DF-01（critical、`requires_human` false） | 人の判断の要否。旧の答えの `verdict` が `human_required`、新が `changes_required` なのはこの 1 件による |
+  | `DF-SELF-CONFIG`（high） | なし | 新の `summary` は、DevFlow 自身の設定はスナップショットの外（`devflow.config.json` は内部の記録として除外）なのでレビューの対象外と書いている |
+  | `DF-PLAN-APPROVAL-FINAL-VERSION`（high） | DF-02（high） | なし |
+  | `DF-DEVIN-WORKFLOW-LINES`（high） | DF-07（medium） | 重さ |
+  | `DF-IMPLEMENT-APPROVAL-CONTRADICTION`・`DF-PLAN-END-STAGE-CONTENT-CHANGE`・`DF-PUBLISH-INCOMPLETE-END-STAGE`（medium） | DF-06・DF-04・DF-05（medium） | なし |
+  | `DF-IMPLEMENT-END-STAGE-TESTS`・`DF-CLAUDE-ACCEPTANCE-EVIDENCE`（medium） | DF-08（medium） | 新は 2 つを 1 件にまとめた（DF-08 の後半が、§7.4 の実機の確かめが未確認という旧の後者の中身） |
+  | `DF-PLAN-REVIEW-HISTORY-READS`・`DF-REMOVED-GUARD-WORD`（low） | DF-11・DF-13（low） | なし |
+  | `DF-DOWNGRADE-OLD-SETTING-NAME`（low） | なし | |
+  | なし | DF-03（medium、失敗したレビューの後の状態の移り）、DF-09（medium、README の更新の案内）、DF-10（medium、`--reviewer` の README の説明）、DF-12（low、0.7.3 より前の互換の処理） | |
+
+  人の判断の要否と重さを決める文（規則の What to report の critical の定義と `requires_human` の決まり）は、
+  旧と新で同じ文です。新だけの DF-12 は作りすぎ（使う所の無い互換の処理）の指摘ですが、使う所が無いことを
+  コードと試験で示していて、共通の除外に当たるもの（セキュリティなどの決まり・人の決定・要件が求めるもの）では
+  ありません。どの差も、動かした文や縮めた文に結びつく理由が答えに無いので、モデルの揺れと読みました。
+- 文の移動や短縮が原因と読める差は無かったので、文は直していません。
+
+### 本物のホストでの確かめ
+
+一時の Git のプロジェクト `linelist`（ファイルの行を番号付きで表示する小さな Python の道具。README に設定の表）
+に、同梱の観点の文書の写しに 1 つの観点を足した `docs/design-balance.md` をコミットし、`devflow.config.json` の
+`design_balance` でそれを指しました。足した観点は「ユーザー向けの設定を足す変更が、README の設定の節にその説明を
+足さないのは設計の釣り合いの問題（Undocumented setting）」です。依頼は「`linelist.json` に設定 `max_lines` を足して、
+表示する行の数をその数までに（既定は制限なし）」で、README については何も言っていません。レビュアーは本物の
+codex（gpt-6.2-sol high）1 人、`review_rounds` 1、`on_review_limit` `accept`、`interview_auto` `recommended` です。
+Claude Code 2.1.345 は `--plugin-dir` でこの作業ツリーのプラグインを読み込み、入れてあるプラグインを無効にして、
+Codex 0.176.0 は分けた `CODEX_HOME` にこの作業ツリーから入れ、Devin 3000.16.16 は分けた `XDG_DATA_HOME` に
+入れて、tmux で実装者が人間の役をしました。
+
+| ホスト | 始め方 | run | 1. 写し | 2. ホストが読んだ | 3. レビューの入力 | 4. 判断に使った |
+|---|---|---|---|---|---|---|
+| Claude Code | `/devflow:flow` | Plan `20261211T040707Z-d71c5140043a`、Implement `20261211T041456Z-b65c5036965d` | Plan・Implement とも、コミットしたファイルと同じ | 面接の前に、プロジェクトの `docs/design-balance.md` を読み、`diff` で run の写しと同じことを確かめた | Plan・Implement とも、足した観点の段落がある | 面接の自動の決定 A2（README の設定の表に 1 行足す）の出どころに「Undocumented setting」の段落を挙げた。採否の `reason` は 7 件とも 4 つの点を書いた。指摘 F4（README の行に値の範囲が無い）の採否はこの観点の README の扱いに沿う |
+| Codex | `$devflow:plan` | `20261211T041249Z-28fe2132cb42` | 同じ | 面接の前に run の `design-balance.md` を `cat` で読み、採否の前にも「Undocumented setting」などを検索した（Codex の会話の記録） | ある | 計画に README の設定の表への追記を入れた。採否の `reason` は 2 件とも 4 つの点（設計・実現性と効率・慣例・検証の手間）を書いた |
+| Devin | `/devflow:plan` | `20261211T041040Z-4450bb002110` | 同じ | 面接の前に run の `design-balance.md` を読んだ（画面の `Read ./.devflow/runs/plan/…/design-balance.md`） | ある | 自動の決定に「README の更新は docs/design-balance.md の Undocumented setting による」を記録。指摘 readme-value-range の採否の `reason` に「Undocumented setting の規則に沿う最小の文書修正」と 4 つの点を書いた |
+| Claude Code（`design_balance: null`） | `/devflow:plan` | `20261211T041659Z-a01583a61d5a` | 同梱の `common/design-balance.md` と同じ | 面接の前に、プロジェクトのファイルを読んだ後、run の写しとプロジェクトの `docs/design-balance.md` の `diff` を取った（違いは足した観点の段落だけ） | 足した観点の段落は無い | 確かめない（計画のとおり） |
+
+- 3 つのホストとも、レビューの前の送ってよいかの確かめで、`design_balance` が名指すファイルが run の写しと同じ
+  ことを `diff`・`cmp` で確かめてから `review` を呼びました。
+- どのホストも、足した観点に沿って計画の段階で README の設定の表への追記を入れたため、レビュアーがこの観点で
+  「説明が無い」と指摘する場面は起きませんでした。レビュアーの指摘は、README に足す行の中身（値の範囲が無い）に
+  向かいました（Claude Code の F4、Devin の readme-value-range）。
+- 計画のとおり、依頼を変えて 1 回だけやり直しました。Claude Code で同じ一時プロジェクトの新しい写しに
+  `/devflow:plan linelist に、行番号の桁数を決める環境変数 LINELIST_WIDTH を足してください（未設定なら今と同じ表示）。`
+  を始め（Plan run `20261211T044353Z-55a70489593b`、`auto_accepted`、レビュー 1 回）、レビューの後の人の問い
+  （幅の上限）には人の役として推奨の答えを選びました。記録の写しはコミットしたファイルと同じで、レビューの入力に
+  足した観点の段落があり、ホストは今度は面接の前に run の `design-balance.md` を `cat` で直接読みました。ホストは
+  また自動の決定で「README の Settings に説明を足す」を、出どころに「Undocumented setting」の段落を挙げて
+  決めたので、レビュアーの指摘（5 件。値の検査・試験・Windows のシェルの例）にこの観点によるものはありませんでした。
+  公開と報告は、状態の表から Handoff 節を指すようにした手引きのとおりに進みました。
+- レビュアーがこの観点で判断することは、ホストを通さずに確かめました。最初の Claude Code の計画から README の
+  追記（要件・自動の決定・README の節・作業の手順）を消した計画を、一時スクリプトで codex（gpt-6.2-sol high）に
+  かけると、指摘 F1（medium）が「`devflow.config.json` が指す `docs/design-balance.md` の Undocumented setting は、
+  この表に新しい設定を書くよう求めている」と、置き換えた観点を根拠に README の設定の表への追記をすすめました。
+  比べのために同じ計画を同梱の観点の文書でかけても、レビュアーはプロジェクトの `devflow.config.json` と
+  `docs/design-balance.md` を自分で読んで同じ指摘をしました。プロジェクトの文書はレビュアーが読める作業場所に
+  あるので、この形では指示に入ったことによる差は分けられません。指示に入る文書が run の写しであることは、
+  自動テスト（`tests/common/test_focus.py` の目印の試験）が確かめています。
+- 最初の Claude Code の run は、run の写しを直接開かず、同じ内容のプロジェクトのファイルを読んで `diff` で同じ
+  ことを確かめました。手引きは最初に読む所で run の `design-balance.md` と `run_dir` を名指していて、プロジェクトの
+  ファイルを読んだのは、出どころに使うプロジェクトのファイルを確かめる「Sort」の決まりに沿ったものです。
+  やり直しの run では写しを直接読んだので、手引きは変えていません。
+- 確かめていないこと：Codex と Devin の Implement、macOS と Windows での実機の動き。`design_balance` の誤った
+  指定でエラーになり run を作らないことは、自動テスト（`doctor` と開始）で確かめています。
 
 ## 0.21.0 の検証（2026-12-10）
 

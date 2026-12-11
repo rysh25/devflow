@@ -64,8 +64,8 @@ class PlanWorkflow(Workflow):
         startup = parse_start(public_command(prompt, host)[1], "plan")
         request = startup.body
         config = validate_config(apply_startup(project_config, startup))
-        from ..common.focus import resolve
-        focus = resolve(project, config)
+        from ..common.focus import resolve, resolve_design_balance
+        focus = {**resolve(project, config), **resolve_design_balance(project, config)}
         fields = {
             "status": "interview", "review_count": 0, "review_rounds": config["review_rounds"], "rounds_end": None,
             "plan_version": None, "plan_hash": None,
@@ -154,8 +154,9 @@ class PlanWorkflow(Workflow):
         from .interview import inspect_interview_skill
         from ..common.hosts.codex import diagnose_conversation
         if not frozen:
-            from ..common.focus import resolve
+            from ..common.focus import resolve, resolve_design_balance
             resolve(project, config)
+            resolve_design_balance(project, config)
         inspection = inspect_interview_skill(project, config["grill_skill"], host=host)
         return {"interview_skill": inspection, "ready": inspection["static_ready"],
                 **({"conversation_api": diagnose_conversation(project)}
